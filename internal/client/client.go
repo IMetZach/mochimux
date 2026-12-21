@@ -204,8 +204,8 @@ func Attach(cfg Config) error {
 						_ = lc.write(protocol.Command{Name: "detach-client"})
 						return
 					}
-					if data := KeyBytes(e.Key); len(data) > 0 {
-						if werr := lc.write(protocol.Input{Data: data}); werr != nil {
+					if name := KeyName(e.Key); name != "" {
+						if werr := lc.write(protocol.Key{Name: name}); werr != nil {
 							errCh <- werr
 							return
 						}

@@ -17,6 +17,8 @@ func TestRoundTripEveryPhase01Message(t *testing.T) {
 		HelloOK{Version: Version, SessionID: "0", Session: "0"},
 		HelloReject{Reason: "version mismatch"},
 		Input{Data: []byte("echo hello\n")},
+		Key{Name: "C-a"},
+		Key{Name: "Left"},
 		Resize{Rows: 40, Cols: 120},
 		Output{Data: []byte("hello\r\n")},
 		Output{Data: []byte("pane\r\n"), Pane: "%0"},

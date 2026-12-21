@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/IMetZach/mochimux/internal/client"
+	"github.com/IMetZach/mochimux/internal/config"
 	"github.com/IMetZach/mochimux/internal/paths"
 	"github.com/IMetZach/mochimux/internal/protocol"
 	"github.com/IMetZach/mochimux/internal/server"
@@ -61,15 +62,15 @@ func MainIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	switch cmd {
 	case "", "attach", "attach-session":
-		return cmdAttach(socket, rest, stdin, stdout, stderr, cmd == "")
+		return cmdAttach(socket, opts.config, rest, stdin, stdout, stderr, cmd == "")
 	case "new-session", "new":
-		return cmdNewSession(socket, rest, stdin, stdout, stderr)
+		return cmdNewSession(socket, opts.config, rest, stdin, stdout, stderr)
 	case "ls", "list-sessions":
 		return cmdList(socket, stdout, stderr)
 	case "kill-server":
 		return cmdKillServer(socket, stdout, stderr)
 	case "server":
-		return cmdServer(socket, rest, stderr)
+		return cmdServer(socket, opts.config, rest, stderr)
 	case "version":
 		fmt.Fprintf(stdout, "mochimux %s\n", version.Version)
 		return ExitOK
@@ -93,7 +94,11 @@ func isMuxCommand(name string) bool {
 		"rename-window", "choose-window", "last-window",
 		"split-window", "kill-pane", "break-pane", "join-pane",
 		"resize-pane", "select-pane", "display-panes", "list-layout",
-		"has-session":
+		"has-session",
+		"copy-mode", "paste-buffer", "list-buffers",
+		"play-notifications", "clear-notifications", "list-notifications",
+		"command-prompt", "list-keys", "source-file", "show-messages",
+		"clock-mode":
 		return true
 	default:
 		return false
@@ -122,6 +127,7 @@ func cmdDispatch(socket, name string, args []string, stdout, stderr io.Writer) i
 
 type globalOpts struct {
 	socket  string
+	config  string
 	host    string
 	tcp     bool
 	help    bool
@@ -152,6 +158,14 @@ func parseGlobal(args []string) (globalOpts, []string, error) {
 			opts.socket = args[i]
 		case strings.HasPrefix(a, "-S") && len(a) > 2:
 			opts.socket = a[2:]
+		case a == "-f":
+			if i+1 >= len(args) {
+				return opts, nil, fmt.Errorf("mochimux: -f requires a config path")
+			}
+			i++
+			opts.config = args[i]
+		case strings.HasPrefix(a, "-f") && len(a) > 2:
+			opts.config = a[2:]
 		case a == "-H":
 			if i+1 >= len(args) {
 				return opts, nil, fmt.Errorf("mochimux: -H requires host:port")
@@ -170,16 +184,30 @@ func parseGlobal(args []string) (globalOpts, []string, error) {
 	return opts, rest, nil
 }
 
-func cmdAttach(socket string, args []string, stdin io.Reader, stdout, stderr io.Writer, defaultCmd bool) int {
+func loadConfig(configPath string, stderr io.Writer) (*config.File, int) {
+	cfg, err := config.Ensure(configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "mochimux: %v\n", err)
+		return nil, ExitError
+	}
+	return cfg, ExitOK
+}
+
+func cmdAttach(socket, configPath string, args []string, stdin io.Reader, stdout, stderr io.Writer, defaultCmd bool) int {
 	session, err := parseAttachFlags(args)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return ExitUsage
 	}
 
+	cfg, code := loadConfig(configPath, stderr)
+	if code != ExitOK {
+		return code
+	}
+
 	if defaultCmd {
 		if !server.Alive(socket) {
-			if err := server.EnsureRunning(socket); err != nil {
+			if err := server.EnsureRunning(socket, cfg.Path); err != nil {
 				fmt.Fprintf(stderr, "mochimux: start server: %v\n", err)
 				return ExitError
 			}
@@ -249,7 +277,7 @@ func runAttach(socket, session string, stdin io.Reader, stdout, stderr io.Writer
 	return ExitOK
 }
 
-func cmdNewSession(socket string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func cmdNewSession(socket, configPath string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	detached := false
 	name := ""
 	for i := 0; i < len(args); i++ {
@@ -269,7 +297,11 @@ func cmdNewSession(socket string, args []string, stdin io.Reader, stdout, stderr
 		}
 	}
 
-	if err := server.EnsureRunning(socket); err != nil {
+	cfg, code := loadConfig(configPath, stderr)
+	if code != ExitOK {
+		return code
+	}
+	if err := server.EnsureRunning(socket, cfg.Path); err != nil {
 		fmt.Fprintf(stderr, "mochimux: start server: %v\n", err)
 		return ExitError
 	}
@@ -333,7 +365,7 @@ func cmdKillServer(socket string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-func cmdServer(socket string, args []string, stderr io.Writer) int {
+func cmdServer(socket, configPath string, args []string, stderr io.Writer) int {
 	foreground := false
 	for _, a := range args {
 		switch a {
@@ -344,7 +376,11 @@ func cmdServer(socket string, args []string, stderr io.Writer) int {
 			return ExitUsage
 		}
 	}
-	cfg := server.Config{SocketPath: socket, Foreground: foreground}
+	loaded, code := loadConfig(configPath, stderr)
+	if code != ExitOK {
+		return code
+	}
+	cfg := server.Config{SocketPath: socket, ConfigPath: loaded.Path, Foreground: foreground, File: loaded}
 	if err := server.Run(cfg); err != nil {
 		fmt.Fprintf(stderr, "mochimux: %v\n", err)
 		return ExitError
@@ -356,7 +392,7 @@ func usage() string {
 	return `mochimux — detachable terminal multiplexer
 
 Usage:
-  mochimux [-S socket]                 start a server if needed and attach
+  mochimux [-S socket] [-f config]     start a server if needed and attach
   mochimux attach [-t session]         attach to a live session
   mochimux new-session [-d] [-s name]  create a session
   mochimux ls | list-sessions          list sessions
@@ -368,13 +404,15 @@ Usage:
 
 Flags:
   -S socket     Unix socket path (default: $XDG_RUNTIME_DIR/mochimux-<uid>/default)
+  -f config     TOML config path (default: $MOCHIMUX_CONFIG, then XDG/HOME)
   --tcp, -H     parsed, but TCP is disabled in this release
 
 If a server is already running, bare mochimux attaches to the most recently
 used session (creating session 0 when the server has none).
 
-Detach: press Ctrl-\ or send SIGUSR1 to the client.
-The prefix key is wired in a later phase; commands are invoked by name.
+On first run MochiMux writes a default config listing every command.
+The prefix is C-a. Detach with C-a d, Ctrl-\, or SIGUSR1 to the client.
+C-a : opens the command prompt; C-a ? lists keys.
 
 Window indices are stable (killing a window does not renumber). The server
 exits when the last session is destroyed. Splits use single-line borders.

@@ -106,6 +106,20 @@ func (s *Server) dispatch(cl *peer, cmd protocol.Command) dispatchOut {
 		return s.cmdDisplayPanes(cl, cmd.Args)
 	case "list-layout":
 		return s.cmdListLayout(cl, cmd.Args)
+	case "command-prompt":
+		return s.cmdCommandPrompt(cl, cmd.Args)
+	case "list-keys":
+		return s.cmdListKeys(cl, cmd.Args)
+	case "source-file":
+		return s.cmdSourceFile(cl, cmd.Args)
+	case "show-messages":
+		return s.cmdShowMessages(cl, cmd.Args)
+	case "clock-mode":
+		return s.cmdClockMode(cl, cmd.Args)
+	case "copy-mode", "paste-buffer", "list-buffers":
+		return fail(fmt.Sprintf("%s is not implemented yet", cmd.Name))
+	case "play-notifications", "clear-notifications", "list-notifications":
+		return fail(fmt.Sprintf("%s is not implemented yet", cmd.Name))
 	default:
 		return fail(fmt.Sprintf("unknown command %q", cmd.Name))
 	}
