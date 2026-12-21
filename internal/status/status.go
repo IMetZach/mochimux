@@ -17,14 +17,26 @@ import (
 	"github.com/IMetZach/mochimux/internal/config"
 )
 
+// Window is one entry in the status-row window list.
+type Window struct {
+	Index  int
+	Name   string
+	Active bool
+	Last   bool
+}
+
 // Context is the data available to format expansion.
 type Context struct {
-	Time              time.Time
-	NotificationCount int
-	SessionName       string
-	WindowIndex       int
-	WindowName        string
-	PaneID            string
+	Time                time.Time
+	NotificationCount   int
+	SessionName         string
+	WindowIndex         int
+	WindowName          string
+	WindowFlags         string
+	PaneID              string
+	Windows             []Window
+	WindowFormat        string
+	WindowCurrentFormat string
 }
 
 // Expand replaces #{token} fields in format. Time is formatted with
@@ -69,6 +81,10 @@ func lookup(token string, ctx Context, now time.Time) string {
 		return strconv.Itoa(ctx.WindowIndex)
 	case "window_name":
 		return ctx.WindowName
+	case "window_flags":
+		return ctx.WindowFlags
+	case "window_list":
+		return ListString(ctx.Windows, ctx)
 	case "pane_id":
 		return ctx.PaneID
 	default:
@@ -152,6 +168,16 @@ func clipRunes(runes []rune, width int) []rune {
 func LastInk(row []rune) int {
 	for i := len(row) - 1; i >= 0; i-- {
 		if row[i] != ' ' && row[i] != 0 {
+			return i
+		}
+	}
+	return -1
+}
+
+// FirstInk is the column of the first non-space cell, or -1.
+func FirstInk(row []rune) int {
+	for i, r := range row {
+		if r != ' ' && r != 0 {
 			return i
 		}
 	}

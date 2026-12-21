@@ -125,6 +125,40 @@ func TestLoadExampleConfig(t *testing.T) {
 	if cfg.StatusFormat != DefaultStatusFormat {
 		t.Fatalf("status_format = %q", cfg.StatusFormat)
 	}
+	if !cfg.StatusWindows {
+		t.Fatal("status_windows default should be true")
+	}
+	if cfg.StatusWindowFormat != DefaultStatusWindowFormat {
+		t.Fatalf("status_window_format = %q", cfg.StatusWindowFormat)
+	}
+}
+
+func TestLegacyConfigKeepsWindowListDefaults(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]byte("[global]\nprefix = \"C-a\"\nstatus_format = \"#{time}  [#{notification_count}]\"\n"), "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.StatusWindows {
+		t.Fatal("legacy config should keep the window list enabled")
+	}
+	if cfg.StatusWindowFormat != DefaultStatusWindowFormat {
+		t.Fatalf("format = %q", cfg.StatusWindowFormat)
+	}
+	if cfg.StatusFormat != DefaultStatusFormat {
+		t.Fatalf("status_format = %q", cfg.StatusFormat)
+	}
+}
+
+func TestStatusWindowsCanBeDisabled(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]byte("[global]\nstatus_windows = false\n"), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StatusWindows {
+		t.Fatal("status_windows = false was ignored")
+	}
 }
 
 func TestEmbeddedDefaultMatchesExample(t *testing.T) {

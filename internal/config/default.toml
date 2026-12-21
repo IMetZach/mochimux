@@ -13,6 +13,10 @@ prefix = "C-a"
 status_position = "bottom"
 status_align = "right"
 status_format = "#{time}  [#{notification_count}]"
+# Window list on the left of the status row (tmux-style index:name).
+status_windows = true
+status_window_format = "#{window_index}:#{window_name}#{window_flags}"
+status_window_current_format = "#{window_index}:#{window_name}#{window_flags}"
 
 # Pane borders
 pane_border = true

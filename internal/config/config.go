@@ -20,16 +20,23 @@ var defaultTOML []byte
 
 // Render is the drawing subset of the example config.
 type Render struct {
-	StatusPosition  string
-	StatusAlign     string
-	StatusFormat    string
-	PaneBorder      bool
-	PaneBorderStyle string
+	StatusPosition            string
+	StatusAlign               string
+	StatusFormat              string
+	StatusWindows             bool
+	StatusWindowFormat        string
+	StatusWindowCurrentFormat string
+	PaneBorder                bool
+	PaneBorderStyle           string
 }
 
 const (
 	// DefaultStatusFormat matches config.example.toml.
 	DefaultStatusFormat = "#{time}  [#{notification_count}]"
+	// DefaultStatusWindowFormat is the inactive window-list entry.
+	DefaultStatusWindowFormat = "#{window_index}:#{window_name}#{window_flags}"
+	// DefaultStatusWindowCurrentFormat is the current window-list entry.
+	DefaultStatusWindowCurrentFormat = "#{window_index}:#{window_name}#{window_flags}"
 	// DefaultStatusPosition is the only v1 position.
 	DefaultStatusPosition = "bottom"
 	// DefaultStatusAlign is the v1 required alignment.
@@ -56,11 +63,14 @@ const (
 // DefaultRender returns the example-config drawing defaults.
 func DefaultRender() Render {
 	return Render{
-		StatusPosition:  DefaultStatusPosition,
-		StatusAlign:     DefaultStatusAlign,
-		StatusFormat:    DefaultStatusFormat,
-		PaneBorder:      true,
-		PaneBorderStyle: DefaultPaneBorderStyle,
+		StatusPosition:            DefaultStatusPosition,
+		StatusAlign:               DefaultStatusAlign,
+		StatusFormat:              DefaultStatusFormat,
+		StatusWindows:             true,
+		StatusWindowFormat:        DefaultStatusWindowFormat,
+		StatusWindowCurrentFormat: DefaultStatusWindowCurrentFormat,
+		PaneBorder:                true,
+		PaneBorderStyle:           DefaultPaneBorderStyle,
 	}
 }
 
@@ -70,6 +80,12 @@ func (r Render) Normalize() Render {
 	d := DefaultRender()
 	if r.StatusFormat == "" {
 		r.StatusFormat = d.StatusFormat
+	}
+	if r.StatusWindowFormat == "" {
+		r.StatusWindowFormat = d.StatusWindowFormat
+	}
+	if r.StatusWindowCurrentFormat == "" {
+		r.StatusWindowCurrentFormat = d.StatusWindowCurrentFormat
 	}
 	if r.StatusPosition != "bottom" {
 		r.StatusPosition = d.StatusPosition
@@ -87,15 +103,18 @@ func (r Render) Normalize() Render {
 
 // Global is the [global] section.
 type Global struct {
-	Prefix          string `toml:"prefix"`
-	StatusPosition  string `toml:"status_position"`
-	StatusAlign     string `toml:"status_align"`
-	StatusFormat    string `toml:"status_format"`
-	PaneBorder      *bool  `toml:"pane_border"`
-	PaneBorderStyle string `toml:"pane_border_style"`
-	HistoryLimit    *int   `toml:"history_limit"`
-	CopyModeKeys    string `toml:"copy_mode_keys"`
-	ClipboardMethod string `toml:"clipboard_method"`
+	Prefix                    string `toml:"prefix"`
+	StatusPosition            string `toml:"status_position"`
+	StatusAlign               string `toml:"status_align"`
+	StatusFormat              string `toml:"status_format"`
+	StatusWindows             *bool  `toml:"status_windows"`
+	StatusWindowFormat        string `toml:"status_window_format"`
+	StatusWindowCurrentFormat string `toml:"status_window_current_format"`
+	PaneBorder                *bool  `toml:"pane_border"`
+	PaneBorderStyle           string `toml:"pane_border_style"`
+	HistoryLimit              *int   `toml:"history_limit"`
+	CopyModeKeys              string `toml:"copy_mode_keys"`
+	ClipboardMethod           string `toml:"clipboard_method"`
 }
 
 // Notifications is the [notifications] section.
@@ -127,16 +146,19 @@ type Pane struct {
 type File struct {
 	Path string
 
-	Prefix          string
-	PrefixKey       keys.Key
-	StatusPosition  string
-	StatusAlign     string
-	StatusFormat    string
-	PaneBorder      bool
-	PaneBorderStyle string
-	HistoryLimit    int
-	CopyModeKeys    string
-	ClipboardMethod string
+	Prefix                    string
+	PrefixKey                 keys.Key
+	StatusPosition            string
+	StatusAlign               string
+	StatusFormat              string
+	StatusWindows             bool
+	StatusWindowFormat        string
+	StatusWindowCurrentFormat string
+	PaneBorder                bool
+	PaneBorderStyle           string
+	HistoryLimit              int
+	CopyModeKeys              string
+	ClipboardMethod           string
 
 	NotifyMode     string
 	NotifySize     string
@@ -182,11 +204,14 @@ func (f *File) Render() Render {
 		return DefaultRender()
 	}
 	return Render{
-		StatusPosition:  f.StatusPosition,
-		StatusAlign:     f.StatusAlign,
-		StatusFormat:    f.StatusFormat,
-		PaneBorder:      f.PaneBorder,
-		PaneBorderStyle: f.PaneBorderStyle,
+		StatusPosition:            f.StatusPosition,
+		StatusAlign:               f.StatusAlign,
+		StatusFormat:              f.StatusFormat,
+		StatusWindows:             f.StatusWindows,
+		StatusWindowFormat:        f.StatusWindowFormat,
+		StatusWindowCurrentFormat: f.StatusWindowCurrentFormat,
+		PaneBorder:                f.PaneBorder,
+		PaneBorderStyle:           f.PaneBorderStyle,
 	}
 }
 
@@ -239,23 +264,26 @@ func rejectUnknown(md toml.MetaData, path string) error {
 func validate(raw rawFile, path string) (*File, error) {
 	label := pathLabel(path)
 	f := &File{
-		Path:            path,
-		Prefix:          DefaultPrefix,
-		StatusPosition:  DefaultStatusPosition,
-		StatusAlign:     DefaultStatusAlign,
-		StatusFormat:    DefaultStatusFormat,
-		PaneBorder:      true,
-		PaneBorderStyle: DefaultPaneBorderStyle,
-		HistoryLimit:    DefaultHistoryLimit,
-		CopyModeKeys:    DefaultCopyModeKeys,
-		ClipboardMethod: DefaultClipboardMethod,
-		NotifyMode:      DefaultNotifyMode,
-		NotifySize:      DefaultNotifySize,
-		NotifyMaxQueue:  DefaultNotifyMaxQueue,
-		NotifyFormat:    DefaultNotifyFormat,
-		AutomaticRename: true,
-		Bindings:        make(map[string]string),
-		Commands:        make(map[string]string),
+		Path:                      path,
+		Prefix:                    DefaultPrefix,
+		StatusPosition:            DefaultStatusPosition,
+		StatusAlign:               DefaultStatusAlign,
+		StatusFormat:              DefaultStatusFormat,
+		StatusWindows:             true,
+		StatusWindowFormat:        DefaultStatusWindowFormat,
+		StatusWindowCurrentFormat: DefaultStatusWindowCurrentFormat,
+		PaneBorder:                true,
+		PaneBorderStyle:           DefaultPaneBorderStyle,
+		HistoryLimit:              DefaultHistoryLimit,
+		CopyModeKeys:              DefaultCopyModeKeys,
+		ClipboardMethod:           DefaultClipboardMethod,
+		NotifyMode:                DefaultNotifyMode,
+		NotifySize:                DefaultNotifySize,
+		NotifyMaxQueue:            DefaultNotifyMaxQueue,
+		NotifyFormat:              DefaultNotifyFormat,
+		AutomaticRename:           true,
+		Bindings:                  make(map[string]string),
+		Commands:                  make(map[string]string),
 	}
 
 	g := raw.Global
@@ -285,6 +313,15 @@ func validate(raw rawFile, path string) (*File, error) {
 	}
 	if g.StatusFormat != "" {
 		f.StatusFormat = g.StatusFormat
+	}
+	if g.StatusWindows != nil {
+		f.StatusWindows = *g.StatusWindows
+	}
+	if g.StatusWindowFormat != "" {
+		f.StatusWindowFormat = g.StatusWindowFormat
+	}
+	if g.StatusWindowCurrentFormat != "" {
+		f.StatusWindowCurrentFormat = g.StatusWindowCurrentFormat
 	}
 	if g.PaneBorder != nil {
 		f.PaneBorder = *g.PaneBorder

@@ -756,9 +756,14 @@ func (s *Server) paintLocked(sess *liveSession, viewer *peer) (render.Grid, stri
 			SessionName:       sess.Name,
 		},
 	}
+	req.Windows = statusWindowsLocked(sess)
+	req.Status.Windows = req.Windows
+	req.Status.WindowFormat = s.render.StatusWindowFormat
+	req.Status.WindowCurrentFormat = s.render.StatusWindowCurrentFormat
 	if win != nil {
 		req.Status.WindowIndex = win.Index
 		req.Status.WindowName = win.Name
+		req.Status.WindowFlags = status.Flags(status.Window{Active: true})
 		req.Status.PaneID = session.FormatPaneID(win.Active)
 		opt := session.LayoutOptions(s.opts)
 		var g layout.Geom
@@ -789,14 +794,39 @@ func (s *Server) paintLocked(sess *liveSession, viewer *peer) (render.Grid, stri
 	s.applyCopyOverrideLocked(&req, viewer)
 	grid, err := s.comp.Paint(req)
 	text := status.Expand(s.render.StatusFormat, status.Context{
-		Time:              req.Now,
-		NotificationCount: count,
-		SessionName:       req.Status.SessionName,
-		WindowIndex:       req.Status.WindowIndex,
-		WindowName:        req.Status.WindowName,
-		PaneID:            req.Status.PaneID,
+		Time:                req.Now,
+		NotificationCount:   count,
+		SessionName:         req.Status.SessionName,
+		WindowIndex:         req.Status.WindowIndex,
+		WindowName:          req.Status.WindowName,
+		WindowFlags:         req.Status.WindowFlags,
+		PaneID:              req.Status.PaneID,
+		Windows:             req.Windows,
+		WindowFormat:        s.render.StatusWindowFormat,
+		WindowCurrentFormat: s.render.StatusWindowCurrentFormat,
 	})
 	return grid, text, err
+}
+
+func statusWindowsLocked(sess *liveSession) []status.Window {
+	if sess == nil {
+		return nil
+	}
+	idxs := sess.WindowIndices()
+	out := make([]status.Window, 0, len(idxs))
+	for _, idx := range idxs {
+		win := sess.Windows[idx]
+		if win == nil {
+			continue
+		}
+		out = append(out, status.Window{
+			Index:  idx,
+			Name:   win.Name,
+			Active: idx == sess.Current,
+			Last:   sess.HasLast && idx == sess.LastWindow && idx != sess.Current,
+		})
+	}
+	return out
 }
 
 func (s *Server) clientGridLocked(sess *liveSession, cl *peer, sessionGrid render.Grid, statusText string) render.Grid {
@@ -815,7 +845,17 @@ func (s *Server) clientGridLocked(sess *liveSession, cl *peer, sessionGrid rende
 		return sessionGrid
 	}
 	notifyText, notifyWidth := s.notifyPaintLocked(sess, s.now())
-	return render.LetterboxRegion(sessionGrid, cc, rr, text, s.render.StatusAlign, notifyText, notifyWidth)
+	show := s.render.StatusWindows && !strings.Contains(s.render.StatusFormat, "#{window_list}")
+	return render.LetterboxStatus(sessionGrid, cc, rr, render.StatusBar{
+		Text:          text,
+		Align:         s.render.StatusAlign,
+		NotifyText:    notifyText,
+		NotifyWidth:   notifyWidth,
+		Windows:       statusWindowsLocked(sess),
+		ShowWindows:   show,
+		WindowFormat:  s.render.StatusWindowFormat,
+		CurrentFormat: s.render.StatusWindowCurrentFormat,
+	})
 }
 
 func (s *Server) sendFrame(sess *liveSession, cl *peer, full bool) {
