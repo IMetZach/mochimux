@@ -174,7 +174,7 @@ func attachAndCapture(t *testing.T, socket, session, input, waitFor string) (str
 			Session:   session,
 			In:        inR,
 			Out:       &out,
-			Display:   client.WriterDisplay{W: &out},
+			Display:   &client.WriterDisplay{W: &out},
 			Cols:      80,
 			Rows:      24,
 			Term:      "screen-256color",

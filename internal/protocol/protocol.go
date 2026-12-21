@@ -16,6 +16,8 @@ import (
 const Version = 1
 
 // MaxPayload is the largest allowed frame body. Larger frames close the connection.
+// A full 500×200 cell grid with styles stays well under this cap when encoded
+// as JSON (on the order of a few megabytes).
 const MaxPayload = 16 << 20
 
 // Type is a closed set of message type names. Later phases add values here
@@ -36,6 +38,9 @@ const (
 	TypeError         Type = "error"
 	TypeLayout        Type = "layout"
 	TypeSessionList   Type = "session_list"
+	TypeFrameFull     Type = "frame_full"
+	TypeFrameDiff     Type = "frame_diff"
+	TypeCursor        Type = "cursor"
 
 	// Reserved for later phases. Receiving one of these in v1 is a protocol error.
 	TypeNotify   Type = "notify"
@@ -104,9 +109,9 @@ type Resize struct {
 
 func (Resize) MsgType() Type { return TypeResize }
 
-// Output carries bytes for the client display. Phase 01 forwards pty output;
-// Phase 02 tags the originating pane. Phase 03 may send frame updates on the
-// same message without a framing change.
+// Output carries bytes for the client display. Phase 01 forwarded pty output;
+// Phase 02 tagged the originating pane. Phase 03 attach uses FrameFull,
+// FrameDiff, and Cursor instead. Output remains as a debug channel.
 type Output struct {
 	Data []byte `json:"data"`
 	Pane string `json:"pane,omitempty"`
@@ -196,6 +201,60 @@ type SessionList struct {
 }
 
 func (SessionList) MsgType() Type { return TypeSessionList }
+
+// Color is a Daifuku-compatible foreground or background.
+type Color struct {
+	Kind  uint8 `json:"k,omitempty"`
+	Index uint8 `json:"i,omitempty"`
+	R     uint8 `json:"r,omitempty"`
+	G     uint8 `json:"g,omitempty"`
+	B     uint8 `json:"b,omitempty"`
+}
+
+// Cell is one grid position in a frame. Width 0 is a wide-glyph continuation.
+type Cell struct {
+	Text      string `json:"t,omitempty"`
+	Rune      rune   `json:"c,omitempty"`
+	Width     int    `json:"w"`
+	Attr      uint16 `json:"a,omitempty"`
+	Underline uint8  `json:"u,omitempty"`
+	FG        Color  `json:"fg,omitempty"`
+	BG        Color  `json:"bg,omitempty"`
+}
+
+// FrameFull is a complete cell grid. Sent on attach, resize, and reattach.
+type FrameFull struct {
+	Cols  int    `json:"cols"`
+	Rows  int    `json:"rows"`
+	Cells []Cell `json:"cells"`
+}
+
+func (FrameFull) MsgType() Type { return TypeFrameFull }
+
+// DiffCell is one changed cell in a FrameDiff.
+type DiffCell struct {
+	X    int  `json:"x"`
+	Y    int  `json:"y"`
+	Cell Cell `json:"cell"`
+}
+
+// FrameDiff carries only the cells that changed since the last frame.
+type FrameDiff struct {
+	Cols  int        `json:"cols"`
+	Rows  int        `json:"rows"`
+	Cells []DiffCell `json:"cells"`
+}
+
+func (FrameDiff) MsgType() Type { return TypeFrameDiff }
+
+// Cursor parks the hardware cursor on the client.
+type Cursor struct {
+	X       int  `json:"x"`
+	Y       int  `json:"y"`
+	Visible bool `json:"visible"`
+}
+
+func (Cursor) MsgType() Type { return TypeCursor }
 
 // FormatSessionList renders a printable listing for the CLI.
 func FormatSessionList(list SessionList) string {
@@ -297,6 +356,12 @@ func Unmarshal(payload []byte) (Message, error) {
 		return decodeBody[Layout](env.Body)
 	case TypeSessionList:
 		return decodeBody[SessionList](env.Body)
+	case TypeFrameFull:
+		return decodeBody[FrameFull](env.Body)
+	case TypeFrameDiff:
+		return decodeBody[FrameDiff](env.Body)
+	case TypeCursor:
+		return decodeBody[Cursor](env.Body)
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknownType, env.Type)
 	}

@@ -377,8 +377,8 @@ Detach: press Ctrl-\ or send SIGUSR1 to the client.
 The prefix key is wired in a later phase; commands are invoked by name.
 
 Window indices are stable (killing a window does not renumber). The server
-exits when the last session is destroyed. One status row is reserved in
-layout geometry so Phase 03 does not need a surprise resize.
+exits when the last session is destroyed. Splits use single-line borders.
+The status line is on the bottom row, right-aligned.
 
 Internal:
   mochimux server [-D]                 run the server (-D foreground)
