@@ -23,8 +23,17 @@ func TestBinaryLifecycle(t *testing.T) {
 	}
 
 	socket := filepath.Join(t.TempDir(), "e2e.sock")
+	home := t.TempDir()
+	xdg := t.TempDir()
 	run := func(args ...string) (string, string, error) {
 		cmd := exec.Command(bin, append([]string{"-S", socket}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"HOME="+home,
+			"XDG_CONFIG_HOME="+xdg,
+			"MOCHIMUX_CONFIG=",
+			"CGO_ENABLED=0",
+			"GOTOOLCHAIN=local",
+		)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr

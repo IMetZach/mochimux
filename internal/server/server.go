@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/IMetZach/mochimux/internal/config"
+	"github.com/IMetZach/mochimux/internal/keys"
 	"github.com/IMetZach/mochimux/internal/layout"
 	"github.com/IMetZach/mochimux/internal/paths"
 	"github.com/IMetZach/mochimux/internal/protocol"
@@ -48,11 +49,13 @@ import (
 // Config controls a server process.
 type Config struct {
 	SocketPath string
+	ConfigPath string
 	Foreground bool
 	Logger     *log.Logger
 	Shell      string
 	Options    session.Options
 	Render     config.Render
+	File       *config.File
 }
 
 // Server is the multiplexer process state.
@@ -64,6 +67,7 @@ type Server struct {
 	opts   session.Options
 	render config.Render
 	comp   *render.Compositor
+	conf   *config.File
 
 	mu       sync.Mutex
 	sessions map[string]*liveSession
@@ -73,6 +77,7 @@ type Server struct {
 	lastUsed string
 	nextID   int
 	closing  bool
+	messages []string
 
 	wg     sync.WaitGroup
 	stopCh chan struct{}
@@ -103,6 +108,13 @@ type peer struct {
 	rows     uint16
 	last     render.Grid
 	haveLast bool
+
+	machine  *keys.Machine
+	pending  []byte
+	overlay  overlayKind
+	prompt   string
+	flash    string
+	detached bool
 }
 
 func (c *peer) write(msg protocol.Message) error {
@@ -131,13 +143,25 @@ func Run(cfg Config) error {
 		return err
 	}
 
+	loaded := cfg.File
+	if loaded == nil {
+		var err error
+		loaded, err = config.Ensure(cfg.ConfigPath)
+		if err != nil {
+			return err
+		}
+	}
 	opts := cfg.Options
 	if opts == (session.Options{}) {
 		opts = session.DefaultOptions()
 	}
+	opts.DefaultCommand = loaded.DefaultCommand
+	opts.DefaultShell = loaded.DefaultShell
+	opts.AutomaticRename = loaded.AutomaticRename
+	opts.RemainOnExit = loaded.RemainOnExit
 	rnd := cfg.Render
 	if rnd == (config.Render{}) {
-		rnd = config.DefaultRender()
+		rnd = loaded.Render()
 	}
 	rnd = rnd.Normalize()
 	opts.PaneBorder = rnd.PaneBorder
@@ -154,6 +178,7 @@ func Run(cfg Config) error {
 		opts:     opts,
 		render:   rnd,
 		comp:     comp,
+		conf:     loaded,
 		sessions: make(map[string]*liveSession),
 		panes:    make(map[session.PaneID]*session.Pane),
 		owner:    make(map[session.PaneID]paneOwner),
@@ -351,6 +376,7 @@ func (s *Server) attach(cl *peer, sess *liveSession, hello protocol.Hello) {
 	cl.cols, cl.rows = cols, rows
 	cl.attached = true
 	cl.sess = sess.Name
+	s.initClientInput(cl)
 
 	s.mu.Lock()
 	if sess.closed {
@@ -378,7 +404,17 @@ func (s *Server) attach(cl *peer, sess *liveSession, hello protocol.Hello) {
 		}
 		switch m := msg.(type) {
 		case protocol.Input:
-			if err := s.writeActive(sess, m.Data); err != nil {
+			if err := s.handleClientInput(sess, cl, m.Data); err != nil {
+				return
+			}
+			if cl.detached {
+				return
+			}
+		case protocol.Key:
+			if err := s.handleClientKey(sess, cl, m.Name); err != nil {
+				return
+			}
+			if cl.detached {
 				return
 			}
 		case protocol.Resize:
@@ -397,6 +433,9 @@ func (s *Server) attach(cl *peer, sess *liveSession, hello protocol.Hello) {
 			if out.shutdown {
 				s.Shutdown()
 				return
+			}
+			if cl.overlay != overlayNone {
+				s.sendFrame(sess, cl, true)
 			}
 		default:
 			_ = cl.write(protocol.Error{Message: "unexpected message"})
@@ -629,7 +668,15 @@ func (s *Server) clockLoop() {
 				}
 			}
 			s.mu.Unlock()
+			now := time.Now()
 			for _, sess := range sessions {
+				s.mu.Lock()
+				for cl := range sess.clients {
+					if cl.machine != nil {
+						cl.machine.Expire(now)
+					}
+				}
+				s.mu.Unlock()
 				s.broadcastFrames(sess, false)
 			}
 		}
@@ -725,6 +772,7 @@ func (s *Server) sendFrame(sess *liveSession, cl *peer, full bool) {
 		return
 	}
 	clientGrid := s.clientGridLocked(sess, cl, grid, text)
+	clientGrid = s.applyClientOverlayLocked(cl, clientGrid)
 	prev := cl.last
 	have := cl.haveLast
 	cl.last = clientGrid
@@ -754,6 +802,7 @@ func (s *Server) broadcastFrames(sess *liveSession, full bool) {
 	var batch []out
 	for cl := range sess.clients {
 		cg := s.clientGridLocked(sess, cl, grid, text)
+		cg = s.applyClientOverlayLocked(cl, cg)
 		batch = append(batch, out{cl: cl, grid: cg, prev: cl.last, have: cl.haveLast})
 		cl.last = cg
 		cl.haveLast = true
@@ -761,6 +810,33 @@ func (s *Server) broadcastFrames(sess *liveSession, full bool) {
 	s.mu.Unlock()
 	for _, item := range batch {
 		s.writeGrid(item.cl, item.grid, item.prev, item.have && !full)
+	}
+}
+
+func (s *Server) applyClientOverlayLocked(cl *peer, grid render.Grid) render.Grid {
+	if cl == nil {
+		return grid
+	}
+	if cl.flash != "" && cl.overlay == overlayNone {
+		return render.PaintStatusRow(grid, cl.flash, "left")
+	}
+	switch cl.overlay {
+	case overlayPrompt:
+		return render.PaintStatusRow(grid, ":"+cl.prompt, "left")
+	case overlayListKeys:
+		return render.OverlayLines(grid, strings.Split(s.formatListKeysLocked(), "\n"))
+	case overlayMessages:
+		lines := s.messages
+		if len(lines) == 0 {
+			lines = []string{"(no messages)"}
+		}
+		return render.OverlayLines(grid, append([]string{"messages (any key dismisses)"}, lines...))
+	case overlayClock:
+		now := time.Now().Format("15:04:05")
+		lines := []string{"", "  " + now, "", "  clock-mode  (any key dismisses)"}
+		return render.OverlayLines(grid, lines)
+	default:
+		return grid
 	}
 }
 
@@ -1124,7 +1200,7 @@ func Alive(socketPath string) bool {
 }
 
 // StartBackground execs this binary as a detached server.
-func StartBackground(socketPath string) error {
+func StartBackground(socketPath, configPath string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -1140,7 +1216,12 @@ func StartBackground(socketPath string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "-S", socketPath, "server", "-D")
+	args := []string{"-S", socketPath}
+	if configPath != "" {
+		args = append(args, "-f", configPath)
+	}
+	args = append(args, "server", "-D")
+	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdin = nil
 	cmd.Stdout = logf
@@ -1173,11 +1254,11 @@ func WaitReady(socketPath string, timeout time.Duration) error {
 }
 
 // EnsureRunning starts a background server if none is listening.
-func EnsureRunning(socketPath string) error {
+func EnsureRunning(socketPath, configPath string) error {
 	if Alive(socketPath) {
 		return nil
 	}
-	if err := StartBackground(socketPath); err != nil {
+	if err := StartBackground(socketPath, configPath); err != nil {
 		return err
 	}
 	return WaitReady(socketPath, 3*time.Second)

@@ -31,6 +31,9 @@ func startTestServer(t *testing.T) (socket string, stop func()) {
 	skipWithoutPTY(t)
 
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MOCHIMUX_CONFIG", "")
 	dir, err := paths.EnsureRuntimeDir()
 	if err != nil {
 		t.Fatal(err)

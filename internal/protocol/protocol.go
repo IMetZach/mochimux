@@ -41,6 +41,7 @@ const (
 	TypeFrameFull     Type = "frame_full"
 	TypeFrameDiff     Type = "frame_diff"
 	TypeCursor        Type = "cursor"
+	TypeKey           Type = "key"
 
 	// Reserved for later phases. Receiving one of these in v1 is a protocol error.
 	TypeNotify   Type = "notify"
@@ -100,6 +101,14 @@ type Input struct {
 }
 
 func (Input) MsgType() Type { return TypeInput }
+
+// Key is a structured keypress from the client. The server owns prefix
+// state; sending Key keeps C-a unambiguous.
+type Key struct {
+	Name string `json:"name"`
+}
+
+func (Key) MsgType() Type { return TypeKey }
 
 // Resize reports the client terminal size.
 type Resize struct {
@@ -338,6 +347,8 @@ func Unmarshal(payload []byte) (Message, error) {
 		return decodeBody[HelloReject](env.Body)
 	case TypeInput:
 		return decodeBody[Input](env.Body)
+	case TypeKey:
+		return decodeBody[Key](env.Body)
 	case TypeResize:
 		return decodeBody[Resize](env.Body)
 	case TypeOutput:

@@ -34,8 +34,9 @@ func TestVersionAndHelpDoNotNeedServer(t *testing.T) {
 }
 
 func TestAttachWithoutServerExitsNonZero(t *testing.T) {
-	t.Parallel()
-
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MOCHIMUX_CONFIG", "")
 	socket := filepath.Join(t.TempDir(), "missing.sock")
 	var stdout, stderr bytes.Buffer
 	code := MainIO([]string{"-S", socket, "attach"}, bytes.NewReader(nil), &stdout, &stderr)

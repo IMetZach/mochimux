@@ -4,7 +4,96 @@ import (
 	"unicode/utf8"
 
 	"github.com/IMetZach/daifuku"
+
+	"github.com/IMetZach/mochimux/internal/keys"
 )
+
+// KeyName converts a Daifuku key into the canonical config key name.
+func KeyName(k daifuku.Key) string {
+	name := daifukuKeyName(k)
+	parsed, err := keys.Parse(name)
+	if err != nil {
+		return name
+	}
+	return parsed.String()
+}
+
+func daifukuKeyName(k daifuku.Key) string {
+	base := ""
+	switch k.Code {
+	case daifuku.KeyEnter:
+		base = "Enter"
+	case daifuku.KeyBackspace:
+		base = "BSpace"
+	case daifuku.KeyTab:
+		base = "Tab"
+	case daifuku.KeyEscape:
+		base = "Escape"
+	case daifuku.KeyUp:
+		base = "Up"
+	case daifuku.KeyDown:
+		base = "Down"
+	case daifuku.KeyRight:
+		base = "Right"
+	case daifuku.KeyLeft:
+		base = "Left"
+	case daifuku.KeyHome:
+		base = "Home"
+	case daifuku.KeyEnd:
+		base = "End"
+	case daifuku.KeyInsert:
+		base = "Insert"
+	case daifuku.KeyDelete:
+		base = "Delete"
+	case daifuku.KeyPgUp:
+		base = "PageUp"
+	case daifuku.KeyPgDown:
+		base = "PageDown"
+	case daifuku.KeyF1:
+		base = "F1"
+	case daifuku.KeyF2:
+		base = "F2"
+	case daifuku.KeyF3:
+		base = "F3"
+	case daifuku.KeyF4:
+		base = "F4"
+	case daifuku.KeyF5:
+		base = "F5"
+	case daifuku.KeyF6:
+		base = "F6"
+	case daifuku.KeyF7:
+		base = "F7"
+	case daifuku.KeyF8:
+		base = "F8"
+	case daifuku.KeyF9:
+		base = "F9"
+	case daifuku.KeyF10:
+		base = "F10"
+	case daifuku.KeyF11:
+		base = "F11"
+	case daifuku.KeyF12:
+		base = "F12"
+	case daifuku.KeyRune:
+		if k.Rune == ' ' {
+			base = "Space"
+		} else {
+			base = string(k.Rune)
+		}
+	default:
+		return ""
+	}
+	if k.Mod&daifuku.ModCtrl != 0 && k.Code == daifuku.KeyRune {
+		r := k.Rune
+		if r >= 'A' && r <= 'Z' {
+			r = r - 'A' + 'a'
+		}
+		base = "C-" + string(r)
+	}
+	if k.Mod&daifuku.ModAlt != 0 {
+		base = "M-" + base
+	}
+	return base
+}
 
 // KeyBytes encodes a Daifuku key back to the bytes a pane pty expects.
 func KeyBytes(k daifuku.Key) []byte {
