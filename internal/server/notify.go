@@ -3,8 +3,6 @@ package server
 import (
 	"io"
 	"net"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/IMetZach/mochimux/internal/notify"
@@ -16,21 +14,6 @@ func (s *Server) now() time.Time {
 		return s.cfg.Now()
 	}
 	return time.Now()
-}
-
-func (s *Server) paneEnv() []string {
-	env := os.Environ()
-	out := make([]string, 0, len(env)+1)
-	for _, e := range env {
-		if strings.HasPrefix(e, "MOCHIMUX_NOTIFY_SOCKET=") {
-			continue
-		}
-		out = append(out, e)
-	}
-	if s.notifyPath != "" {
-		out = append(out, "MOCHIMUX_NOTIFY_SOCKET="+s.notifyPath)
-	}
-	return out
 }
 
 func (s *Server) notifyLoop() {

@@ -41,6 +41,7 @@ import (
 	"github.com/IMetZach/mochimux/internal/keys"
 	"github.com/IMetZach/mochimux/internal/layout"
 	"github.com/IMetZach/mochimux/internal/notify"
+	"github.com/IMetZach/mochimux/internal/paneenv"
 	"github.com/IMetZach/mochimux/internal/paste"
 	"github.com/IMetZach/mochimux/internal/paths"
 	"github.com/IMetZach/mochimux/internal/protocol"
@@ -955,7 +956,7 @@ func clientList(sess *liveSession) []*peer {
 	return clients
 }
 
-func (s *Server) spawnPane(cols, rows int) (*session.Pane, error) {
+func (s *Server) spawnPane(sessionName string, windowIndex, cols, rows int) (*session.Pane, error) {
 	shell := s.opts.DefaultShell
 	if shell == "" {
 		shell = s.cfg.Shell
@@ -963,7 +964,16 @@ func (s *Server) spawnPane(cols, rows int) (*session.Pane, error) {
 	if shell == "" {
 		shell = ptyx.DefaultShell()
 	}
-	popts := ptyx.Options{Command: shell, Cols: uint16(cols), Rows: uint16(rows), Env: s.paneEnv()}
+	// Allocate the pane id before spawn so the child environment can name it.
+	// IDs are never reused, so a failed start simply leaves this id unused.
+	id := s.alloc.Next()
+	env := paneenv.PaneEnviron(os.Environ(), paneenv.PaneIDs{
+		Session: sessionName,
+		Window:  strconv.Itoa(windowIndex),
+		Pane:    session.FormatPaneID(id),
+		PID:     0, // ptyx fills the child PID before the pane command runs
+	}, s.notifyPath)
+	popts := ptyx.Options{Command: shell, Cols: uint16(cols), Rows: uint16(rows), Env: env}
 	title := ptyx.CommandName(shell)
 	if s.opts.DefaultCommand != "" {
 		popts.Args = []string{"-c", s.opts.DefaultCommand}
@@ -973,7 +983,6 @@ func (s *Server) spawnPane(cols, rows int) (*session.Pane, error) {
 	if err != nil {
 		return nil, err
 	}
-	id := s.alloc.Next()
 	term := vt.New(cols, rows)
 	if s.conf != nil && s.conf.HistoryLimit > 0 {
 		term.SetHistoryLimit(s.conf.HistoryLimit)
@@ -1087,7 +1096,7 @@ func (s *Server) createSession(name string) (*liveSession, error) {
 		return nil, fmt.Errorf("session %q already exists", name)
 	}
 	cols, rows := layout.ContentSize(80, 24)
-	pane, err := s.spawnPane(cols, rows)
+	pane, err := s.spawnPane(name, 0, cols, rows)
 	if err != nil {
 		s.mu.Unlock()
 		return nil, err

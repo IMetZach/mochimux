@@ -112,7 +112,7 @@ func isMuxCommand(name string) bool {
 
 func cmdDispatch(socket, name string, args []string, stdout, stderr io.Writer) int {
 	if !server.Alive(socket) {
-		fmt.Fprintln(stderr, "mochimux: no server running")
+		fmt.Fprintf(stderr, "mochimux: no server running on %s\n", socket)
 		return ExitError
 	}
 	res, err := client.Control(transport.Unix{}, socket, protocol.Command{Name: name, Args: args})
@@ -222,7 +222,7 @@ func cmdAttach(socket, configPath string, args []string, stdin io.Reader, stdout
 			return ExitError
 		}
 	} else if !server.Alive(socket) {
-		fmt.Fprintln(stderr, "mochimux: no server running")
+		fmt.Fprintf(stderr, "mochimux: no server running on %s\n", socket)
 		return ExitError
 	}
 
@@ -332,7 +332,7 @@ func cmdNewSession(socket, configPath string, args []string, stdin io.Reader, st
 
 func cmdList(socket string, stdout, stderr io.Writer) int {
 	if !server.Alive(socket) {
-		fmt.Fprintln(stderr, "mochimux: no server running")
+		fmt.Fprintf(stderr, "mochimux: no server running on %s\n", socket)
 		return ExitError
 	}
 	res, err := client.Control(transport.Unix{}, socket, protocol.Command{Name: "list-sessions"})
@@ -352,7 +352,7 @@ func cmdList(socket string, stdout, stderr io.Writer) int {
 
 func cmdKillServer(socket string, stdout, stderr io.Writer) int {
 	if !server.Alive(socket) {
-		fmt.Fprintln(stderr, "mochimux: no server running")
+		fmt.Fprintf(stderr, "mochimux: no server running on %s\n", socket)
 		return ExitError
 	}
 	res, err := client.Control(transport.Unix{}, socket, protocol.Command{Name: "kill-server"})

@@ -2,6 +2,8 @@ package client
 
 import (
 	"os"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -104,6 +106,163 @@ func TestAttachDetachRestoresTTY(t *testing.T) {
 	}
 	<-done
 
+	after, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Lflag != after.Lflag || before.Iflag != after.Iflag {
+		t.Fatalf("tty not restored: before L=%#x I=%#x after L=%#x I=%#x", before.Lflag, before.Iflag, after.Lflag, after.Iflag)
+	}
+	if !term.IsTerminal(int(tty.Fd())) {
+		t.Fatal("tty no longer usable")
+	}
+}
+
+func TestAttachExitAndDisconnectRestoreTTY(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after func(conn transport.Conn)
+	}{
+		{"exit", func(conn transport.Conn) {
+			_ = protocol.Write(conn, protocol.Exit{Reason: "pane exited"})
+		}},
+		{"server close", func(conn transport.Conn) {
+			_ = conn.Close()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tty, before := openClientTTY(t)
+			err := attachOnce(t, tty, nil, func(conn transport.Conn) {
+				_ = protocol.Write(conn, protocol.HelloOK{Version: protocol.Version, Session: "0", SessionID: "0"})
+				tc.after(conn)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertTTYRestored(t, tty, before)
+		})
+	}
+}
+
+func TestAttachPanicRestoresTTY(t *testing.T) {
+	tty, before := openClientTTY(t)
+	err := attachOnce(t, tty, boomDisplay{}, func(conn transport.Conn) {
+		_ = protocol.Write(conn, protocol.HelloOK{Version: protocol.Version, Session: "0", SessionID: "0"})
+		_ = protocol.Write(conn, protocol.FrameFull{Cols: 1, Rows: 1, Cells: []protocol.Cell{{Rune: 'x', Width: 1}}})
+		time.Sleep(time.Second)
+	})
+	if err == nil || !strings.Contains(err.Error(), "client panic") {
+		t.Fatalf("attach error = %v, want client panic", err)
+	}
+	assertTTYRestored(t, tty, before)
+}
+
+func TestAttachSignalRestoresTTY(t *testing.T) {
+	if raceEnabled {
+		// Daifuku v0.2.0 closes its event channel on the read loop while
+		// the signal watcher may still be sending SignalEvent. The
+		// non-race run still checks that SIGINT and SIGTERM restore the tty.
+		t.Skip("Daifuku signal delivery races Close under the race detector")
+	}
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			tty, before := openClientTTY(t)
+			errc := make(chan error, 1)
+			go func() {
+				errc <- attachOnce(t, tty, nil, func(conn transport.Conn) {
+					_ = protocol.Write(conn, protocol.HelloOK{Version: protocol.Version, Session: "0", SessionID: "0"})
+					_ = protocol.Write(conn, protocol.FrameFull{Cols: 1, Rows: 1, Cells: []protocol.Cell{{Rune: 'x', Width: 1}}})
+					time.Sleep(2 * time.Second)
+				})
+			}()
+			time.Sleep(300 * time.Millisecond)
+			if err := syscall.Kill(os.Getpid(), sig.(syscall.Signal)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-errc:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("client did not return after signal")
+			}
+			assertTTYRestored(t, tty, before)
+		})
+	}
+}
+
+type boomDisplay struct{}
+
+func (boomDisplay) WriteOutput([]byte) error           { return nil }
+func (boomDisplay) ApplyFull(protocol.FrameFull) error { panic("boom") }
+func (boomDisplay) ApplyDiff(protocol.FrameDiff) error { return nil }
+func (boomDisplay) ApplyCursor(protocol.Cursor) error  { return nil }
+func (boomDisplay) Resize(int, int) error              { return nil }
+func (boomDisplay) Close() error                       { return nil }
+
+func openClientTTY(t *testing.T) (*os.File, *unix.Termios) {
+	t.Helper()
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no /dev/ptmx")
+	}
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Skipf("pty: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = ptmx.Close()
+		_ = tty.Close()
+	})
+	if err := pty.Setsize(ptmx, &pty.Winsize{Cols: 80, Rows: 24}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tty, before
+}
+
+func attachOnce(t *testing.T, tty *os.File, display Display, serve func(transport.Conn)) error {
+	t.Helper()
+	socket := t.TempDir() + "/c.sock"
+	ln, err := transport.Unix{}.Listen(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		msg, err := protocol.Read(conn)
+		if err != nil {
+			return
+		}
+		if _, ok := msg.(protocol.Hello); !ok {
+			return
+		}
+		serve(conn)
+	}()
+	return Attach(Config{
+		Transport: transport.Unix{},
+		Endpoint:  socket,
+		Session:   "0",
+		In:        tty,
+		Out:       tty,
+		TTY:       tty,
+		Display:   display,
+		Cols:      80,
+		Rows:      24,
+		Term:      "screen-256color",
+	})
+}
+
+func assertTTYRestored(t *testing.T, tty *os.File, before *unix.Termios) {
+	t.Helper()
 	after, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
 	if err != nil {
 		t.Fatal(err)

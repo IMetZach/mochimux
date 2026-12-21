@@ -51,6 +51,33 @@ func TestFirstRunWritesEveryCommand(t *testing.T) {
 	}
 }
 
+func TestEnsureDoesNotOverwriteExistingConfig(t *testing.T) {
+	home := t.TempDir()
+	xdg := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("MOCHIMUX_CONFIG", "")
+
+	path := filepath.Join(xdg, "mochimux", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "# user config must survive first-run generation\n"
+	if err := os.WriteFile(path, []byte(marker+string(DefaultBytes())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Ensure(""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(got), marker) {
+		t.Fatal("Ensure overwrote an existing config file")
+	}
+}
+
 func TestGeneratedDefaultsMatchActiveBindings(t *testing.T) {
 	cfg, err := DefaultFile()
 	if err != nil {

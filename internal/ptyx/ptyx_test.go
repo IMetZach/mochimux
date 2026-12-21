@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,54 @@ func TestEnvTERM(t *testing.T) {
 	}
 	if !strings.Contains(got, "mochimux-test") {
 		t.Fatalf("TERM output = %q", got)
+	}
+}
+
+func TestPanePIDPlaceholderBecomesChildPID(t *testing.T) {
+	skipWithoutPTY(t)
+
+	s, err := Start(Options{
+		Command: "/bin/sh",
+		Args:    []string{"-c", `printf %s "$MOCHIMUX_PANE_PID"`},
+		Env:     []string{"PATH=/usr/bin:/bin", "MOCHIMUX=1", "MOCHIMUX_PANE_PID=0"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer s.Close()
+
+	want := strconv.Itoa(s.Pid())
+	got, err := readUntil(s, want, 3*time.Second)
+	if err != nil {
+		t.Fatalf("read: %v (got %q)", err, got)
+	}
+	if !strings.Contains(got, want) {
+		t.Fatalf("MOCHIMUX_PANE_PID output %q, want child pid %s", got, want)
+	}
+	if strings.Contains(got, "0") && !strings.Contains(got, want) {
+		t.Fatalf("placeholder PID leaked: %q", got)
+	}
+}
+
+func TestExplicitPanePIDIsPreserved(t *testing.T) {
+	skipWithoutPTY(t)
+
+	s, err := Start(Options{
+		Command: "/bin/sh",
+		Args:    []string{"-c", `printf %s "$MOCHIMUX_PANE_PID"`},
+		Env:     []string{"PATH=/usr/bin:/bin", "MOCHIMUX_PANE_PID=4242"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer s.Close()
+
+	got, err := readUntil(s, "4242", 3*time.Second)
+	if err != nil {
+		t.Fatalf("read: %v (got %q)", err, got)
+	}
+	if !strings.Contains(got, "4242") {
+		t.Fatalf("MOCHIMUX_PANE_PID output %q, want 4242", got)
 	}
 }
 
