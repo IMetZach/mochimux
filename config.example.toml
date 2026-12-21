@@ -1,0 +1,124 @@
+# MochiMux default configuration skeleton
+# This file lists every planned command so users can see the full surface
+# and bind what they want. Bound commands use tmux-style names.
+
+# =============================================================================
+# Global settings
+# =============================================================================
+[global]
+# Prefix key (tmux-style)
+prefix = "C-a"
+
+# Status line
+status_position = "bottom"
+status_align = "right"
+status_format = "#{time}  [#{notification_count}]"
+
+# Pane borders
+pane_border = true
+pane_border_style = "single"
+
+# Scrollback
+history_limit = 1000
+
+# Copy mode
+copy_mode_keys = "vi"
+
+# Clipboard (v1: OSC 52 only)
+clipboard_method = "osc52"
+
+# =============================================================================
+# Notifications
+# =============================================================================
+[notifications]
+# "auto" = scroll notifications as they arrive
+# "manual" = show count only; user must explicitly play them
+mode = "manual"
+
+# Size of the notification region as a percentage of screen width
+# small = 25%, medium = 30%, large = 50%
+size = "medium"
+
+# How long each played notification remains visible
+duration = "5s"
+
+# Maximum number of queued notifications (oldest dropped)
+# max_queue = 50
+
+# Format string for notification text
+# format = "#{title}: #{body}"
+
+# =============================================================================
+# Keybindings
+# Every command the multiplexer supports is listed here.
+# Only the most commonly used ones have default bindings.
+# Uncomment and set a key to bind any command.
+# =============================================================================
+[keybindings]
+
+# --- Session ---
+# new-session = ""
+# attach-session = ""
+detach-client = "d"
+# kill-session = ""
+# rename-session = ""
+# list-sessions = ""
+choose-tree = "s"
+
+# --- Window ---
+new-window = "c"
+next-window = "n"
+previous-window = "p"
+kill-window = "&"
+# rename-window = ","
+choose-window = "w"
+# last-window = "l"
+
+# --- Pane ---
+# split-window (horizontal)
+"split-window -h" = "%"
+# split-window (vertical)
+"split-window -v" = "\""
+kill-pane = "x"
+# break-pane = "!"
+# join-pane = ""
+# resize-pane -Z (zoom)
+"resize-pane -Z" = "z"
+# select-pane directional
+"select-pane -L" = "Left"
+"select-pane -R" = "Right"
+"select-pane -U" = "Up"
+"select-pane -D" = "Down"
+# cycle panes
+"select-pane -t :.+" = "o"
+# display-panes = "q"
+
+# --- Copy mode ---
+copy-mode = "["
+paste-buffer = "]"
+# list-buffers = ""
+
+# --- Notifications (MochiMux-specific) ---
+# play-notifications = "N"
+# clear-notifications = ""
+# list-notifications = ""
+
+# --- Other ---
+command-prompt = ":"
+list-keys = "?"
+# source-file = ""
+# show-messages = ""
+# clock-mode = ""
+
+# =============================================================================
+# Scope defaults (can be overridden per session/window/pane later)
+# =============================================================================
+[session]
+# default-command = ""
+# default-shell = ""
+
+[window]
+# automatic-rename = true
+
+[pane]
+# remain-on-exit = false
