@@ -1,43 +1,131 @@
 # mochimux
 
-A client/server terminal multiplexer written in Go, built on the Daifuku TUI library. Classic tmux/screen-style sessions, panes, and detachable clients, with a configurable notification region.
+MochiMux is a client/server terminal multiplexer. One `mochimux` binary owns sessions, windows, panes, and ptys on the server. Clients attach, detach, and share the same view. Drawing goes through [Daifuku](https://github.com/IMetZach/daifuku).
 
-## Phase 06
+## Build
 
-This tree implements Phase 06 on top of Phases 01–05. Each pane keeps 1000 lines of server-side scrollback (`history_limit`). A line is stored when it scrolls off the top of the primary screen. Alternate-screen output does not grow history. Resize does not reflow scrollback: a line keeps the width it had when it was captured, and copy mode clips or pads it to the pane.
-
-**C-a [** enters vi copy mode for that client only. Another attached client stays on the live screen and can type; the pane pty keeps running. `h j k l w b 0 $ g G` and `C-u C-d C-b C-f` move. `v` and `V` select characters or lines. `y` yanks the selection, or the current line when nothing is selected, into the paste buffer and leaves copy mode. `q` or Escape leaves without yanking. `/` and `?` search are not implemented. The viewport stays put when new output arrives unless it is already following the bottom.
-
-**C-a ]** pastes the newest buffer into the active pane. If the pane enabled bracketed paste, the bytes are wrapped in `CSI 200 ~` / `CSI 201 ~`. `list-buffers` is unbound; run it from the command prompt to see index, size, and a preview. Buffers are a server-side stack of the last 10 yanks. They survive detach and are dropped when the server exits.
-
-A yank also asks that client to write OSC 52 (`ESC ] 52 ; c ; <base64> BEL`) to its outer terminal. Text over 100 KiB stays in the paste buffer and is not sent. OSC 52 from a pane application is forwarded to attached clients with the same cap and is not stored in the paste buffer. MochiMux does not run `xclip`, `wl-copy`, or `pbcopy`. `copy_mode_keys` must be `vi`. `clipboard_method` must be `osc52`.
-
-On first run MochiMux writes a TOML config that lists every command. The prefix is **C-a**. Default bindings match `config.example.toml`. The server owns prefix state per client. `C-a :` opens a status-line command prompt; `C-a ?` lists keys; `source-file` reloads a TOML file without restarting.
-
-Notifications use a server-side queue and a Unix socket next to the client socket (`notify`, mode `0600`). Every pane is spawned with `MOCHIMUX_NOTIFY_SOCKET` pointing at that path. Write one JSON object `{"title":"Build","body":"ok"}` or a plain-text line to the socket. Default playback is `manual`: arrivals bump `#{notification_count}` until `play-notifications`. `mode = "auto"` plays as messages arrive. The region sits on the left of the status row at 25% / 30% / 50% of session width. There are no pop-ups. `play-notifications`, `clear-notifications`, and `list-notifications` stay unbound in the example config.
-
-Config search order: `-f`, `$MOCHIMUX_CONFIG`, `$XDG_CONFIG_HOME/mochimux/config.toml`, `$HOME/.config/mochimux/config.toml`.
-
-The server owns a Daifuku compositor (`WithoutTTY`): each pane's pty output is fed through an in-tree terminal emulator onto a plane, nested splits are drawn with single-line borders (on by default), and a bottom, right-aligned status line expands `#{time}  [#{notification_count}]`. `#{time}` is local `15:04`. The client stays thin: it opens Daifuku on the real tty only to blit cell-grid frames and to read input events.
-
-A client larger than the session size draws the session at the origin, fills the remainder with a dotted cell, and keeps the status line on the client's bottom row, right-aligned to the client width.
-
-Window indices are stable (killing a window does not renumber). Killing the last session exits the server.
-
+```bash
+GOTOOLCHAIN=local CGO_ENABLED=0 go build -o mochimux ./cmd/mochimux
 ```
-go build -o mochimux ./cmd/mochimux
+
+The module is `go 1.27` with no `toolchain` line. Builds are offline (`GOTOOLCHAIN=local`) and do not use cgo.
+
+## Start, attach, detach, stop
+
+```bash
 ./mochimux                  # start a server if needed and attach
 ./mochimux attach           # attach to a live session
+./mochimux attach -t 0      # attach to a named session
 ./mochimux new-session -d   # create a detached session
+./mochimux new-session -s work
 ./mochimux ls               # list sessions
-./mochimux split-window -h  # split the current pane left/right
-./mochimux new-window
-./mochimux list-keys        # print the current prefix table
-./mochimux list-layout      # debug: print the layout tree and rectangles
-./mochimux notify -title Build ok
-./mochimux kill-server      # stop the server
+./mochimux kill-server      # stop the server and remove the socket
 ```
 
-Detach with **C-a d**, **Ctrl-\\**, or by sending `SIGUSR1` to the client. Splits show single-line borders; the status line sits on the bottom row.
+`mochimux -h` lists `attach`, `new-session`, `ls`, `kill-server`, and `-S`. `mochimux -V` prints a non-empty version.
 
-TCP flags (`--tcp`, `-H`) are parsed and refused. The default carrier is a Unix socket under a `0700` directory (`$XDG_RUNTIME_DIR/mochimux-<uid>/` or `/tmp/mochimux-<uid>/`), mode `0600`.
+Detach with **C-a d**, **Ctrl-\\**, or `SIGUSR1` to the client. Detach, last-pane exit, server shutdown, `SIGINT`, `SIGTERM`, and a client panic all restore the outer terminal (cooked mode, visible cursor, leave the alternate screen). The Daifuku screen is closed before the client process exits.
+
+`kill-server` with no server prints an error that names the socket path. A stale socket whose process is gone is removed on the next start. Restarting the server does **not** restore sessions.
+
+## Socket
+
+The default carrier is a Unix socket. The directory is mode `0700` (`$XDG_RUNTIME_DIR/mochimux-<uid>/`, or `/tmp/mochimux-<uid>/`). The socket is mode `0600`.
+
+```bash
+./mochimux -S /tmp/mm.sock
+```
+
+`--tcp` and `-H` are parsed and refused. There is no TCP listener and no remote attach.
+
+## Config
+
+Search order:
+
+1. `-f path`
+2. `$MOCHIMUX_CONFIG`
+3. `$XDG_CONFIG_HOME/mochimux/config.toml`
+4. `$HOME/.config/mochimux/config.toml`
+
+The first run writes that file only when it is missing. The generated file lists every command. `config.example.toml` at the repo root is the same skeleton.
+
+Sections: `[global]`, `[session]`, `[window]`, `[pane]`, `[notifications]`, `[keybindings]`. See [docs/config.md](docs/config.md).
+
+`C-a :` opens a status-line command prompt. `source-file` reloads a TOML file without restarting. `C-a ?` lists keys.
+
+## Keys
+
+The prefix is **C-a**. Defaults match `config.example.toml`.
+
+| Key | Command |
+| --- | --- |
+| `d` | `detach-client` |
+| `s` | `choose-tree` |
+| `c` | `new-window` |
+| `n` / `p` | `next-window` / `previous-window` |
+| `&` | `kill-window` |
+| `w` | `choose-window` |
+| `%` | `split-window -h` |
+| `"` | `split-window -v` |
+| `x` | `kill-pane` |
+| `z` | `resize-pane -Z` |
+| arrows | `select-pane` |
+| `o` | `select-pane -t :.+` |
+| `[` | `copy-mode` |
+| `]` | `paste-buffer` |
+| `:` | `command-prompt` |
+| `?` | `list-keys` |
+
+Unbound commands (including `play-notifications`, `clear-notifications`, `list-notifications`, `break-pane`, `join-pane`, `list-buffers`) stay in the generated file so you can bind them. Run an unbound command from the prompt, for example `play-notifications`.
+
+Window indices are stable. Killing the last session exits the server.
+
+## Layout and status
+
+Borders are on and single-line, including after zoom and resize. The status line is the bottom row, right-aligned. The default format is `#{time}  [#{notification_count}]`. `#{time}` is local `15:04` and updates while a client is attached.
+
+A client larger than the session draws the session at the origin and fills the remainder with a dotted cell. The status line stays on that client's bottom row. Two clients share one session; the session size follows the smaller client. Detach and reattach keep layout and scrollback.
+
+## Copy mode
+
+Each pane keeps 1000 lines of scrollback (`history_limit`). **C-a [** enters vi copy mode for that client only. `h j k l w b 0 $ g G` and `C-u C-d C-b C-f` move. `v` and `V` select. `y` yanks and leaves copy mode. `q` or Escape leaves without yanking. The status line shows a copy indicator while copy mode is active and returns to the configured format when it ends.
+
+**C-a ]** pastes the newest buffer. Bracketed paste is wrapped when the pane asked for it. Buffers are a server-side stack of the last 10 yanks. A yank also writes OSC 52 (`ESC ] 52 ; c ; <base64> BEL`) to that client's outer terminal, capped at 100 KiB. MochiMux does not run `xclip`, `wl-copy`, or `pbcopy`.
+
+## Notifications
+
+The server keeps a queue that survives detach. There are no pop-ups. Default mode is `manual`: arrivals bump `#{notification_count}` until `play-notifications`. `mode = "auto"` plays as messages arrive. The region is on the left of the status row at 25% / 30% / 50% (`small` / `medium` / `large`). Default size is `medium`. `clear-notifications` drops the queue and the count.
+
+Every pane sees `MOCHIMUX_NOTIFY_SOCKET`, the absolute path of the notify Unix socket (mode `0600`) next to the client socket. Programs inside a pane write to that socket. The parser stores text; it does not execute payloads. See [docs/notify.md](docs/notify.md).
+
+```bash
+./mochimux notify -title Build ok
+echo '{"title":"Build","body":"ok"}' | nc -U "$MOCHIMUX_NOTIFY_SOCKET"
+```
+
+## Pane environment
+
+Each new pane process gets:
+
+| Variable | Value |
+| --- | --- |
+| `MOCHIMUX` | `1` |
+| `MOCHIMUX_SESSION` | Session name |
+| `MOCHIMUX_WINDOW` | Window index |
+| `MOCHIMUX_PANE` | Pane id, `%0`, `%1`, … |
+| `MOCHIMUX_PANE_PID` | PID of the pane child (the shell or `default-command` process that owns the pty) |
+| `MOCHIMUX_NOTIFY_SOCKET` | Absolute notify-socket path |
+
+These override any inherited `MOCHIMUX_*` values. They are set on the pane process only, not on the client. Existing panes keep the environment they were born with. `break-pane` and `join-pane` move a live process and do not refresh its environment. A later `new-window`, `split-window`, or `new-session` gets the ids that are current at spawn. `default-shell` and `default-command` use the same helper.
+
+```bash
+echo "$MOCHIMUX $MOCHIMUX_PANE $MOCHIMUX_NOTIFY_SOCKET"
+```
+
+## Not in v1
+
+- Session resurrection after the server exits or crashes
+- TCP or remote attach (flags are parsed and refused)
+- Plugins or a scripting language beyond the TOML config and `source-file`
+- Image, sixel, or kitty graphics passthrough (the client opens Daifuku with graphics disabled)
+- A built-in file browser or other embedded apps

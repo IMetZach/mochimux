@@ -411,12 +411,12 @@ func (s *Server) cmdNewWindow(cl *peer, args []string) dispatchOut {
 		s.mu.Unlock()
 		return failErr(err)
 	}
-	pane, err := s.spawnPane(sess.Cols, sess.Rows)
+	idx := sess.NextIndex()
+	pane, err := s.spawnPane(sess.Name, idx, sess.Cols, sess.Rows)
 	if err != nil {
 		s.mu.Unlock()
 		return failErr(err)
 	}
-	idx := sess.NextIndex()
 	name := pane.Title
 	manual := false
 	if p.name != "" {
@@ -630,7 +630,7 @@ func (s *Server) cmdSplitWindow(cl *peer, args []string) dispatchOut {
 		s.mu.Unlock()
 		return fail("not enough space for split")
 	}
-	newPane, err := s.spawnPane(rect.W, rect.H)
+	newPane, err := s.spawnPane(sess.Name, win.Index, rect.W, rect.H)
 	if err != nil {
 		s.mu.Unlock()
 		return failErr(err)
@@ -701,6 +701,8 @@ func (s *Server) cmdBreakPane(cl *peer, args []string) dispatchOut {
 		Active: pane.ID,
 	}
 	sess.Windows[idx] = nw
+	// The live process keeps the environment it was born with. A moved
+	// pane is not respawned, so MOCHIMUX_WINDOW and the other IDs stay put.
 	s.owner[pane.ID] = paneOwner{session: sess.Name, window: idx}
 	sess.SelectWindow(idx)
 	s.relayoutLocked(sess)
@@ -788,6 +790,7 @@ func (s *Server) cmdJoinPane(cl *peer, args []string) dispatchOut {
 		s.mu.Unlock()
 		return failErr(err)
 	}
+	// join-pane moves the live process. Its environment is not refreshed.
 	s.owner[src.ID] = paneOwner{session: sess.Name, window: win.Index}
 	win.Active = src.ID
 	if srcSessionEmpty {

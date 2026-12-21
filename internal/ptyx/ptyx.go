@@ -1,7 +1,7 @@
 // Package ptyx allocates a pty, starts a child process, and exposes
 // master I/O, resize, pid, and wait. The spawn API accepts an explicit
-// environment so later phases can add MOCHIMUX_* variables without a
-// signature change.
+// environment. When that environment carries MOCHIMUX_PANE_PID=0, Start
+// fills in the child PID before the pane command runs.
 package ptyx
 
 import (
@@ -16,6 +16,8 @@ import (
 	"unsafe"
 
 	"github.com/creack/pty"
+
+	"github.com/IMetZach/mochimux/internal/paneenv"
 )
 
 const (
@@ -70,9 +72,17 @@ func Start(opts Options) (*Session, error) {
 		opts.Term = defaultTerm
 	}
 
-	cmd := exec.Command(opts.Command, opts.Args...)
+	env := withTerm(opts.Env, opts.Term)
+	command, args := opts.Command, opts.Args
+	// The child PID is unknown until fork. A short POSIX wrapper exports
+	// $$ and execs the real pane command, which keeps the same PID.
+	if paneenv.NeedsPanePID(env) {
+		command, args = wrapPanePID(command, args)
+	}
+
+	cmd := exec.Command(command, args...)
 	cmd.Dir = opts.Dir
-	cmd.Env = withTerm(opts.Env, opts.Term)
+	cmd.Env = env
 
 	master, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: opts.Cols, Rows: opts.Rows})
 	if err != nil {
@@ -86,6 +96,15 @@ func Start(opts Options) (*Session, error) {
 	}
 	go s.reap()
 	return s, nil
+}
+
+// wrapPanePID runs command through /bin/sh so MOCHIMUX_PANE_PID is the
+// process that owns the pty slave. exec keeps that PID.
+func wrapPanePID(command string, args []string) (string, []string) {
+	wrapped := make([]string, 0, 3+len(args))
+	wrapped = append(wrapped, "-c", `export MOCHIMUX_PANE_PID=$$; exec "$0" "$@"`, command)
+	wrapped = append(wrapped, args...)
+	return "/bin/sh", wrapped
 }
 
 func withTerm(env []string, term string) []string {

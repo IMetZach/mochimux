@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
@@ -127,7 +128,7 @@ func Attach(cfg Config) error {
 
 	conn, err := cfg.Transport.Dial(cfg.Endpoint)
 	if err != nil {
-		return fmt.Errorf("connect: %w", err)
+		return fmt.Errorf("connect %s: %w", cfg.Endpoint, err)
 	}
 	defer conn.Close()
 	lc := &lockedConn{c: conn}
@@ -167,6 +168,7 @@ func Attach(cfg Config) error {
 	defer signal.Stop(sigCh)
 
 	go func() {
+		defer recoverClient(errCh)
 		for {
 			select {
 			case <-done:
@@ -193,6 +195,7 @@ func Attach(cfg Config) error {
 
 	if scr != nil {
 		go func() {
+			defer recoverClient(errCh)
 			for ev := range scr.Events() {
 				select {
 				case <-done:
@@ -227,6 +230,7 @@ func Attach(cfg Config) error {
 		}()
 	} else {
 		go func() {
+			defer recoverClient(errCh)
 			buf := make([]byte, 4096)
 			for {
 				n, err := cfg.In.Read(buf)
@@ -257,6 +261,7 @@ func Attach(cfg Config) error {
 	}
 
 	go func() {
+		defer recoverClient(errCh)
 		for {
 			msg, err := protocol.Read(conn)
 			if err != nil {
@@ -319,7 +324,7 @@ func Attach(cfg Config) error {
 	err = <-errCh
 	stop()
 	_ = conn.Close()
-	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, syscall.ECONNRESET) {
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) {
 		return nil
 	}
 	return err
@@ -334,6 +339,20 @@ func EmitClipboard(w io.Writer, text string) error {
 	}
 	_, err := w.Write(frame)
 	return err
+}
+
+// recoverClient keeps a Daifuku screen from being abandoned when a client
+// goroutine panics. Attach's deferred Close still runs on the returned error.
+// The client never calls os.Exit while that screen is open.
+func recoverClient(errCh chan<- error) {
+	rec := recover()
+	if rec == nil {
+		return
+	}
+	select {
+	case errCh <- fmt.Errorf("client panic: %v", rec):
+	default:
+	}
 }
 
 func isWriterDisplay(d Display) bool {
@@ -357,7 +376,7 @@ func Control(tr transport.Transport, endpoint string, cmd protocol.Command) (pro
 	}
 	conn, err := tr.Dial(endpoint)
 	if err != nil {
-		return protocol.CommandResult{}, err
+		return protocol.CommandResult{}, fmt.Errorf("connect %s: %w", endpoint, err)
 	}
 	defer conn.Close()
 
