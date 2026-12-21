@@ -11,6 +11,10 @@
 // window, active pane, and layout. Input from any attached client goes to
 // that active pane. There is no per-client active pane in v1.
 //
+// Copy mode is per client. One attached client can scroll that pane's
+// history while another keeps typing into the live pty. The copy-mode
+// viewport is painted with Daifuku onto the pane plane for that client only.
+//
 // Size: the session content size is the minimum width and height among
 // attached clients after reserving one status row. A larger client will
 // letterbox at the top-left in Phase 03. Zero attached clients keep the
@@ -37,6 +41,7 @@ import (
 	"github.com/IMetZach/mochimux/internal/keys"
 	"github.com/IMetZach/mochimux/internal/layout"
 	"github.com/IMetZach/mochimux/internal/notify"
+	"github.com/IMetZach/mochimux/internal/paste"
 	"github.com/IMetZach/mochimux/internal/paths"
 	"github.com/IMetZach/mochimux/internal/protocol"
 	"github.com/IMetZach/mochimux/internal/ptyx"
@@ -91,6 +96,8 @@ type Server struct {
 	notes         *notify.Queue
 	play          notify.Playback
 	manualPlaying bool
+
+	buffers *paste.Stack
 }
 
 type paneOwner struct {
@@ -125,6 +132,8 @@ type peer struct {
 	prompt   string
 	flash    string
 	detached bool
+
+	copy copyView
 }
 
 func (c *peer) write(msg protocol.Message) error {
@@ -199,6 +208,7 @@ func Run(cfg Config) error {
 		stopCh:     make(chan struct{}),
 		notifyPath: notifyPath,
 		notes:      notify.NewQueue(loaded.NotifyMaxQueue),
+		buffers:    &paste.Stack{},
 	}
 	nln, err := s.tr.Listen(notifyPath)
 	if err != nil {
@@ -468,7 +478,7 @@ func (s *Server) attach(cl *peer, sess *liveSession, hello protocol.Hello) {
 				s.Shutdown()
 				return
 			}
-			if cl.overlay != overlayNone {
+			if cl.overlay != overlayNone || m.Name == "copy-mode" || m.Name == "paste-buffer" || m.Name == "list-buffers" {
 				s.sendFrame(sess, cl, true)
 			}
 		default:
@@ -717,7 +727,7 @@ func (s *Server) clockLoop() {
 	}
 }
 
-func (s *Server) paintLocked(sess *liveSession) (render.Grid, string, error) {
+func (s *Server) paintLocked(sess *liveSession, viewer *peer) (render.Grid, string, error) {
 	win := sess.CurrentWindow()
 	cols, rows := sess.ClientCols, sess.ClientRows
 	if cols < 1 {
@@ -775,6 +785,7 @@ func (s *Server) paintLocked(sess *liveSession) (render.Grid, string, error) {
 			})
 		}
 	}
+	s.applyCopyOverrideLocked(&req, viewer)
 	grid, err := s.comp.Paint(req)
 	text := status.Expand(s.render.StatusFormat, status.Context{
 		Time:              req.Now,
@@ -795,11 +806,15 @@ func (s *Server) clientGridLocked(sess *liveSession, cl *peer, sessionGrid rende
 	if rr < 1 {
 		rr = sessionGrid.Rows
 	}
-	if cc == sessionGrid.Cols && rr == sessionGrid.Rows {
+	text := statusText
+	if cl != nil && cl.copy.on {
+		text += " copy"
+	}
+	if text == statusText && cc == sessionGrid.Cols && rr == sessionGrid.Rows {
 		return sessionGrid
 	}
 	notifyText, notifyWidth := s.notifyPaintLocked(sess, s.now())
-	return render.LetterboxRegion(sessionGrid, cc, rr, statusText, s.render.StatusAlign, notifyText, notifyWidth)
+	return render.LetterboxRegion(sessionGrid, cc, rr, text, s.render.StatusAlign, notifyText, notifyWidth)
 }
 
 func (s *Server) sendFrame(sess *liveSession, cl *peer, full bool) {
@@ -808,7 +823,11 @@ func (s *Server) sendFrame(sess *liveSession, cl *peer, full bool) {
 		s.mu.Unlock()
 		return
 	}
-	grid, text, err := s.paintLocked(sess)
+	var viewer *peer
+	if cl.copy.on {
+		viewer = cl
+	}
+	grid, text, err := s.paintLocked(sess, viewer)
 	if err != nil {
 		s.mu.Unlock()
 		s.log.Printf("paint: %v", err)
@@ -830,11 +849,13 @@ func (s *Server) broadcastFrames(sess *liveSession, full bool) {
 		s.mu.Unlock()
 		return
 	}
-	grid, text, err := s.paintLocked(sess)
-	if err != nil {
-		s.mu.Unlock()
-		s.log.Printf("paint: %v", err)
-		return
+	var normal, copying []*peer
+	for cl := range sess.clients {
+		if cl.copy.on {
+			copying = append(copying, cl)
+		} else {
+			normal = append(normal, cl)
+		}
 	}
 	type out struct {
 		cl   *peer
@@ -843,12 +864,31 @@ func (s *Server) broadcastFrames(sess *liveSession, full bool) {
 		have bool
 	}
 	var batch []out
-	for cl := range sess.clients {
-		cg := s.clientGridLocked(sess, cl, grid, text)
-		cg = s.applyClientOverlayLocked(cl, cg)
-		batch = append(batch, out{cl: cl, grid: cg, prev: cl.last, have: cl.haveLast})
-		cl.last = cg
-		cl.haveLast = true
+	queue := func(grid render.Grid, text string, clients []*peer) {
+		for _, cl := range clients {
+			cg := s.clientGridLocked(sess, cl, grid, text)
+			cg = s.applyClientOverlayLocked(cl, cg)
+			batch = append(batch, out{cl: cl, grid: cg, prev: cl.last, have: cl.haveLast})
+			cl.last = cg
+			cl.haveLast = true
+		}
+	}
+	if len(normal) > 0 || len(copying) == 0 {
+		grid, text, err := s.paintLocked(sess, nil)
+		if err != nil {
+			s.mu.Unlock()
+			s.log.Printf("paint: %v", err)
+			return
+		}
+		queue(grid, text, normal)
+	}
+	for _, cl := range copying {
+		grid, text, err := s.paintLocked(sess, cl)
+		if err != nil {
+			s.log.Printf("paint: %v", err)
+			continue
+		}
+		queue(grid, text, []*peer{cl})
 	}
 	s.mu.Unlock()
 	for _, item := range batch {
@@ -881,6 +921,13 @@ func (s *Server) applyClientOverlayLocked(cl *peer, grid render.Grid) render.Gri
 	case overlayNotifications:
 		text := s.formatNotificationsLocked()
 		lines := append([]string{"notifications (any key dismisses)"}, strings.Split(text, "\n")...)
+		return render.OverlayLines(grid, lines)
+	case overlayBuffers:
+		text := "(no paste buffers)"
+		if s.buffers != nil {
+			text = s.buffers.List()
+		}
+		lines := append([]string{"paste buffers (any key dismisses)"}, strings.Split(text, "\n")...)
 		return render.OverlayLines(grid, lines)
 	default:
 		return grid
@@ -927,13 +974,17 @@ func (s *Server) spawnPane(cols, rows int) (*session.Pane, error) {
 		return nil, err
 	}
 	id := s.alloc.Next()
+	term := vt.New(cols, rows)
+	if s.conf != nil && s.conf.HistoryLimit > 0 {
+		term.SetHistoryLimit(s.conf.HistoryLimit)
+	}
 	pane := &session.Pane{
 		ID:    id,
 		PTY:   p,
 		Cols:  cols,
 		Rows:  rows,
 		Title: title,
-		Term:  vt.New(cols, rows),
+		Term:  term,
 	}
 	s.panes[id] = pane
 	s.wg.Add(1)
@@ -951,8 +1002,10 @@ func (s *Server) pumpPane(pane *session.Pane) {
 		if n > 0 {
 			chunk := append([]byte(nil), buf[:n]...)
 			pane.AppendReplay(chunk)
+			var clips []string
 			if pane.Term != nil {
 				pane.Term.Feed(chunk)
+				clips = pane.Term.TakeClipboard()
 				if title := pane.Term.Title(); title != "" {
 					s.mu.Lock()
 					pane.Title = title
@@ -983,6 +1036,9 @@ func (s *Server) pumpPane(pane *session.Pane) {
 			s.mu.Unlock()
 			if sess != nil {
 				s.broadcastFrames(sess, false)
+				if len(clips) > 0 {
+					s.fanoutClipboard(sess, clips)
+				}
 			}
 		}
 		if err != nil {
@@ -1071,6 +1127,13 @@ func (s *Server) destroyPane(id session.PaneID, reason string) {
 	pane.MarkClosed()
 	delete(s.panes, id)
 	delete(s.owner, id)
+	if sess != nil {
+		for cl := range sess.clients {
+			if cl.copy.on && cl.copy.pane == id {
+				cl.copy.on = false
+			}
+		}
+	}
 	if sess == nil {
 		s.mu.Unlock()
 		if pane.PTY != nil {

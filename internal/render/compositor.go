@@ -38,6 +38,15 @@ type PaneView struct {
 	Rect   layout.Rect
 	Term   *vt.Term
 	Active bool
+	// Override, when set, is the copy-mode viewport for this pane. It is
+	// drawn with Daifuku instead of the live terminal grid. OverrideW is
+	// the row stride. CopyCursor parks the hardware cursor on the copy
+	// cursor rather than the pty cursor.
+	Override   []vt.Cell
+	OverrideW  int
+	CopyCursor bool
+	CopyX      int
+	CopyY      int
 }
 
 // Request is one compositor frame at session size (client min, including
@@ -275,14 +284,26 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 
 	for _, v := range req.Panes {
 		p := c.panes[v.ID]
-		if p == nil || v.Term == nil {
+		if p == nil || (v.Term == nil && v.Override == nil) {
 			continue
 		}
 		p.Clear()
 		pw, ph := p.Size()
+		ow := v.OverrideW
+		if ow < 1 {
+			ow = pw
+		}
 		for y := 0; y < ph; y++ {
 			for x := 0; x < pw; x++ {
-				cell := v.Term.Cell(x, y)
+				var cell vt.Cell
+				if v.Override != nil {
+					idx := y*ow + x
+					if idx >= 0 && idx < len(v.Override) {
+						cell = v.Override[idx]
+					}
+				} else {
+					cell = v.Term.Cell(x, y)
+				}
 				if cell.Width == 0 {
 					continue
 				}
@@ -371,9 +392,22 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 	_ = c.scr.Flush()
 	grid := c.flattenLocked()
 
-	// Park cursor at the active pane.
+	// Park cursor at the active pane, or at the copy cursor when this
+	// paint is a copy-mode viewport.
 	grid.CursorOn = false
 	for _, v := range req.Panes {
+		if v.CopyCursor {
+			grid.CursorX = v.Rect.X + v.CopyX
+			grid.CursorY = v.Rect.Y + v.CopyY
+			grid.CursorOn = true
+			if grid.CursorX >= cols {
+				grid.CursorX = cols - 1
+			}
+			if grid.CursorY >= req.ContentRows && req.ContentRows > 0 {
+				grid.CursorY = req.ContentRows - 1
+			}
+			break
+		}
 		if !v.Active || v.Term == nil {
 			continue
 		}

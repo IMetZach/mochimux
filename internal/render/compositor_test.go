@@ -324,3 +324,48 @@ func TestLetterboxStatusOnClientBottom(t *testing.T) {
 		t.Fatalf("letterbox count missing: %q", bottom)
 	}
 }
+
+func TestPaintOverrideDrawsCopyViewport(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	term := vt.New(10, 4)
+	term.Feed([]byte("LIVE"))
+	cells := make([]vt.Cell, 10*4)
+	for i := range cells {
+		cells[i] = vt.Cell{Rune: ' ', Text: " ", Width: 1}
+	}
+	cells[0] = vt.Cell{Rune: 'Q', Text: "Q", Width: 1}
+	grid, err := c.Paint(Request{
+		Cols:        10,
+		Rows:        5,
+		ContentRows: 4,
+		Panes: []PaneView{{
+			ID:         1,
+			Rect:       layout.Rect{W: 10, H: 4},
+			Term:       term,
+			Active:     true,
+			Override:   cells,
+			OverrideW:  10,
+			CopyCursor: true,
+			CopyX:      0,
+			CopyY:      0,
+		}},
+		Cfg: config.DefaultRender(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(grid.TextRow(0), "Q") {
+		t.Fatalf("override row = %q", grid.TextRow(0))
+	}
+	if strings.Contains(grid.TextRow(0), "LIVE") {
+		t.Fatalf("live screen leaked into copy viewport: %q", grid.TextRow(0))
+	}
+	if !grid.CursorOn || grid.CursorX != 0 || grid.CursorY != 0 {
+		t.Fatalf("copy cursor %d,%d on=%v", grid.CursorX, grid.CursorY, grid.CursorOn)
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/IMetZach/daifuku"
+
+	"github.com/IMetZach/mochimux/internal/osc52"
 )
 
 func (t *Term) dispatchCSI(body []byte, final byte) {
@@ -128,6 +130,8 @@ func (t *Term) dispatchPrivate(params []int, final byte) {
 			t.origin = set
 		case 47, 1047, 1049:
 			t.setAlt(set)
+		case 2004:
+			t.bracketed = set
 		}
 	}
 }
@@ -165,6 +169,12 @@ func (t *Term) dispatchOSC(body []byte) {
 	case "0", "2":
 		t.title = strings.TrimSpace(rest)
 		t.titleDirty = true
+	case "52":
+		// Honor pane OSC 52 with the same cap used for yanks. The text is
+		// queued for the server to forward; it is not stored in the paste buffer.
+		if text, ok := osc52.DecodeParams(rest); ok {
+			t.pendingClip = append(t.pendingClip, text)
+		}
 	}
 }
 
@@ -183,6 +193,9 @@ func (t *Term) eraseDisplay(mode int) {
 		t.eraseLine(1)
 	default:
 		b.clear(t.style)
+		for y := range b.wrapped {
+			b.wrapped[y] = false
+		}
 	}
 }
 
@@ -235,6 +248,13 @@ func (t *Term) insertLines(n int) {
 				b.set(x, y, blank)
 			}
 		}
+		if y >= 0 && y < len(b.wrapped) {
+			if src >= b.cy && src < len(b.wrapped) {
+				b.wrapped[y] = b.wrapped[src]
+			} else {
+				b.wrapped[y] = false
+			}
+		}
 	}
 }
 
@@ -254,6 +274,13 @@ func (t *Term) deleteLines(n int) {
 				b.set(x, y, b.at(x, src))
 			} else {
 				b.set(x, y, blank)
+			}
+		}
+		if y >= 0 && y < len(b.wrapped) {
+			if src <= t.scrollBot && src < len(b.wrapped) {
+				b.wrapped[y] = b.wrapped[src]
+			} else {
+				b.wrapped[y] = false
 			}
 		}
 	}
