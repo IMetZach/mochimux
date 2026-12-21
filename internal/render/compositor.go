@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"strings"
+
 	"github.com/IMetZach/daifuku"
 
 	"github.com/IMetZach/mochimux/internal/config"
@@ -65,6 +67,9 @@ type Request struct {
 	// row; the plane never covers pane content.
 	NotifyText  string
 	NotifyWidth int
+	// Windows is the current session's window list, drawn on the left of
+	// the status row after any notification inset.
+	Windows []status.Window
 }
 
 // Grid is a painted cell grid.
@@ -351,6 +356,9 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 	}
 	stCtx := req.Status
 	stCtx.Time = now
+	stCtx.Windows = req.Windows
+	stCtx.WindowFormat = cfg.StatusWindowFormat
+	stCtx.WindowCurrentFormat = cfg.StatusWindowCurrentFormat
 	text := status.Expand(cfg.StatusFormat, stCtx)
 	if c.status != nil {
 		c.status.Clear()
@@ -359,7 +367,24 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 		if sw != cols {
 			c.status.Resize(cols, 1)
 		}
-		row := status.Place(text, cols, cfg.StatusAlign)
+		inset := 0
+		if req.NotifyText != "" && req.NotifyWidth > 0 {
+			inset = req.NotifyWidth
+			if inset > cols {
+				inset = cols
+			}
+		}
+		row := status.Compose(status.ComposeOpts{
+			Width:         cols,
+			Text:          text,
+			Align:         cfg.StatusAlign,
+			LeftInset:     inset,
+			Windows:       req.Windows,
+			ShowWindows:   showWindowList(cfg),
+			WindowFormat:  cfg.StatusWindowFormat,
+			CurrentFormat: cfg.StatusWindowCurrentFormat,
+			Context:       stCtx,
+		})
 		paintStatusRow(c.status, row)
 	}
 	if c.notify != nil {
@@ -425,21 +450,50 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 	return grid, nil
 }
 
-func paintStatusRow(p *daifuku.Plane, row []rune) {
+func showWindowList(cfg config.Render) bool {
+	return cfg.StatusWindows && !strings.Contains(cfg.StatusFormat, "#{window_list}")
+}
+
+func activeWindowStyle() daifuku.Style {
+	return daifuku.Style{}.WithAttr(daifuku.Bold | daifuku.Reverse)
+}
+
+func paintStatusRow(p *daifuku.Plane, row []status.Cell) {
 	x := 0
 	for x < len(row) {
-		r := row[x]
-		if r == 0 {
+		c := row[x]
+		if c.Rune == 0 {
 			x++
 			continue
 		}
-		p.SetCell(x, 0, r, daifuku.Style{})
-		w := daifuku.StringWidth(string(r))
+		st := daifuku.Style{}
+		if c.Active {
+			st = activeWindowStyle()
+		}
+		p.SetCell(x, 0, c.Rune, st)
+		w := daifuku.StringWidth(string(c.Rune))
 		if w < 1 {
 			w = 1
 		}
 		x += w
 	}
+}
+
+func statusCellsToProto(row []status.Cell, x int) protocol.Cell {
+	r := row[x]
+	if r.Rune == 0 {
+		return protocol.Cell{Width: 0}
+	}
+	w := daifuku.StringWidth(string(r.Rune))
+	if w < 1 {
+		w = 1
+	}
+	cell := protocol.Cell{Rune: r.Rune, Text: string(r.Rune), Width: w}
+	if r.Active {
+		attr, ul, fg, bg := styleToProto(activeWindowStyle())
+		cell.Attr, cell.Underline, cell.FG, cell.BG = attr, ul, fg, bg
+	}
+	return cell
 }
 
 func (c *Compositor) flattenLocked() Grid {
@@ -530,6 +584,19 @@ func (c *Compositor) blitPlane(p *daifuku.Plane, ox, oy int, g *Grid) {
 	}
 }
 
+// StatusBar is the client-width status row drawn after letterboxing.
+type StatusBar struct {
+	Text          string
+	Align         string
+	NotifyText    string
+	NotifyWidth   int
+	Windows       []status.Window
+	ShowWindows   bool
+	WindowFormat  string
+	CurrentFormat string
+	Context       status.Context
+}
+
 // Letterbox copies session onto a client-sized grid. Extra cells are filled
 // with a dotted blank. The status line is redrawn on the client's bottom
 // row, right-aligned to the client width, so the clock stays in the corner.
@@ -541,6 +608,17 @@ func Letterbox(session Grid, clientCols, clientRows int, statusText, align strin
 // the client's bottom row. notifyWidth is the session region width so every
 // client sees the same slice of text.
 func LetterboxRegion(session Grid, clientCols, clientRows int, statusText, align, notifyText string, notifyWidth int) Grid {
+	return LetterboxStatus(session, clientCols, clientRows, StatusBar{
+		Text:        statusText,
+		Align:       align,
+		NotifyText:  notifyText,
+		NotifyWidth: notifyWidth,
+	})
+}
+
+// LetterboxStatus is LetterboxRegion plus the tmux-style window list,
+// recomposed at the client width so a larger client can show more windows.
+func LetterboxStatus(session Grid, clientCols, clientRows int, bar StatusBar) Grid {
 	if clientCols < 1 {
 		clientCols = 1
 	}
@@ -564,23 +642,30 @@ func LetterboxRegion(session Grid, clientCols, clientRows int, statusText, align
 			out.Cells[y*clientCols+x] = session.At(x, y)
 		}
 	}
-	// Status occupies the client's bottom row.
-	row := status.Place(statusText, clientCols, align)
+	inset := 0
+	if bar.NotifyText != "" && bar.NotifyWidth > 0 {
+		inset = bar.NotifyWidth
+		if inset > clientCols {
+			inset = clientCols
+		}
+	}
+	row := status.Compose(status.ComposeOpts{
+		Width:         clientCols,
+		Text:          bar.Text,
+		Align:         bar.Align,
+		LeftInset:     inset,
+		Windows:       bar.Windows,
+		ShowWindows:   bar.ShowWindows,
+		WindowFormat:  bar.WindowFormat,
+		CurrentFormat: bar.CurrentFormat,
+		Context:       bar.Context,
+	})
 	y := clientRows - 1
 	for x := 0; x < clientCols; x++ {
-		r := row[x]
-		if r == 0 {
-			out.Cells[y*clientCols+x] = protocol.Cell{Width: 0}
-			continue
-		}
-		w := daifuku.StringWidth(string(r))
-		if w < 1 {
-			w = 1
-		}
-		out.Cells[y*clientCols+x] = protocol.Cell{Rune: r, Text: string(r), Width: w}
+		out.Cells[y*clientCols+x] = statusCellsToProto(row, x)
 	}
-	if notifyText != "" && notifyWidth > 0 {
-		nw := notifyWidth
+	if bar.NotifyText != "" && bar.NotifyWidth > 0 {
+		nw := bar.NotifyWidth
 		if nw > clientCols {
 			nw = clientCols
 		}
@@ -588,7 +673,7 @@ func LetterboxRegion(session Grid, clientCols, clientRows int, statusText, align
 		for x := 0; x < nw; x++ {
 			out.Cells[y*clientCols+x] = blank
 		}
-		PutText(&out, 0, y, notifyText)
+		PutText(&out, 0, y, bar.NotifyText)
 	}
 	out.CursorX, out.CursorY, out.CursorOn = session.CursorX, session.CursorY, session.CursorOn
 	if out.CursorX >= clientCols {

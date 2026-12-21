@@ -38,7 +38,7 @@ The default display format is `#{title}: #{body}`.
 - `manual` (default): arrivals increment `#{notification_count}` and wait for `play-notifications`.
 - `auto`: the oldest queued item plays as soon as the region is free.
 
-`size` is `small` (25%), `medium` (30%), or `large` (50%) of the session width. The region is the left side of the status row. `duration` (default `5s`) is how long a played item stays up. `max_queue` (default 50) drops the oldest item when full.
+`size` is `small` (25%), `medium` (30%), or `large` (50%) of the session width. The region is the left side of the status row. While a notification is playing, the window list starts after that region so the two share the row with the right-aligned clock. `duration` (default `5s`) is how long a played item stays up. `max_queue` (default 50) drops the oldest item when full.
 
 `clear-notifications` empties the queue and the count. `list-notifications` prints the queue. None of these commands are bound by default; run them from `C-a :`.
 

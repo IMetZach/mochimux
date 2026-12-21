@@ -84,6 +84,8 @@ Window indices are stable. Killing the last session exits the server.
 
 Borders are on and single-line, including after zoom and resize. The status line is the bottom row, right-aligned. The default format is `#{time}  [#{notification_count}]`. `#{time}` is local `15:04` and updates while a client is attached.
 
+The left of the status row lists the session windows as `index:name`, with `*` on the current window and `-` on the last window. The current entry is bold reverse. When the list does not fit, it windows around the current entry and marks hidden windows with `<` and `>`. The list yields to a playing notification region on the left and never overwrites the right-aligned clock. Set `status_windows = false` to hide it.
+
 A client larger than the session draws the session at the origin and fills the remainder with a dotted cell. The status line stays on that client's bottom row. Two clients share one session; the session size follows the smaller client. Detach and reattach keep layout and scrollback.
 
 ## Copy mode

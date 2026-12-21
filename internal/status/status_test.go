@@ -34,14 +34,28 @@ func TestUnknownTokenDoesNotCrash(t *testing.T) {
 
 func TestFormatTokens(t *testing.T) {
 	t.Parallel()
-	got := Expand("#{session_name} #{window_index} #{window_name} #{pane_id} #{notification_count}", Context{
+	got := Expand("#{session_name} #{window_index} #{window_name} #{window_flags} #{pane_id} #{notification_count}", Context{
 		SessionName:       "0",
 		WindowIndex:       2,
 		WindowName:        "vim",
+		WindowFlags:       "*",
 		PaneID:            "%3",
 		NotificationCount: 4,
 	})
-	if got != "0 2 vim %3 4" {
+	if got != "0 2 vim * %3 4" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestWindowListToken(t *testing.T) {
+	t.Parallel()
+	got := Expand("#{window_list}", Context{
+		Windows: []Window{
+			{Index: 0, Name: "sh", Last: true},
+			{Index: 1, Name: "vim", Active: true},
+		},
+	})
+	if got != "0:sh- 1:vim*" {
 		t.Fatalf("got %q", got)
 	}
 }

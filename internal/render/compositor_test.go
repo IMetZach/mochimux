@@ -325,6 +325,248 @@ func TestLetterboxStatusOnClientBottom(t *testing.T) {
 	}
 }
 
+func TestCompositorWindowListSingleAndActive(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	grid, err := c.Paint(Request{
+		Cols:        80,
+		Rows:        24,
+		ContentRows: 23,
+		Cfg:         config.DefaultRender(),
+		Status:      status.Context{Time: now, NotificationCount: 0, SessionName: "0"},
+		Now:         now,
+		Windows:     []status.Window{{Index: 0, Name: "sh", Active: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := grid.TextRow(23)
+	if !strings.Contains(row, "0:sh*") {
+		t.Fatalf("window list = %q", row)
+	}
+	if !strings.Contains(row, "09:08") || !strings.Contains(row, "[0]") {
+		t.Fatalf("status text missing: %q", row)
+	}
+	if !rowHasActiveAttr(grid, 23, "0:sh*") {
+		t.Fatal("active window is not highlighted")
+	}
+}
+
+func TestCompositorWindowListMultipleRenameAndSwitch(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	paint := func(windows []status.Window) Grid {
+		t.Helper()
+		grid, err := c.Paint(Request{
+			Cols:        80,
+			Rows:        24,
+			ContentRows: 23,
+			Cfg:         config.DefaultRender(),
+			Status:      status.Context{Time: now, NotificationCount: 0},
+			Now:         now,
+			Windows:     windows,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grid
+	}
+
+	grid := paint([]status.Window{
+		{Index: 0, Name: "sh", Active: true},
+		{Index: 1, Name: "vim"},
+	})
+	row := grid.TextRow(23)
+	if !strings.Contains(row, "0:sh*") || !strings.Contains(row, "1:vim") {
+		t.Fatalf("multi list = %q", row)
+	}
+
+	grid = paint([]status.Window{
+		{Index: 0, Name: "logs", Last: true},
+		{Index: 1, Name: "vim", Active: true},
+	})
+	row = grid.TextRow(23)
+	if !strings.Contains(row, "0:logs-") || !strings.Contains(row, "1:vim*") {
+		t.Fatalf("after rename/switch = %q", row)
+	}
+	if strings.Contains(row, "0:sh") {
+		t.Fatalf("old name remained: %q", row)
+	}
+	if !rowHasActiveAttr(grid, 23, "1:vim*") {
+		t.Fatal("switched window is not highlighted")
+	}
+}
+
+func TestCompositorWindowListNarrowWidth(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	windows := make([]status.Window, 10)
+	for i := range windows {
+		windows[i] = status.Window{Index: i, Name: "longname"}
+	}
+	windows[6].Active = true
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	grid, err := c.Paint(Request{
+		Cols:        32,
+		Rows:        8,
+		ContentRows: 7,
+		Cfg:         config.DefaultRender(),
+		Status:      status.Context{Time: now, NotificationCount: 0},
+		Now:         now,
+		Windows:     windows,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := grid.TextRow(7)
+	if len([]rune(row)) != 32 {
+		t.Fatalf("status row width %d: %q", len([]rune(row)), row)
+	}
+	if !strings.Contains(row, "6:longname*") && !strings.Contains(row, "6:") {
+		t.Fatalf("active window missing on narrow row: %q", row)
+	}
+	if !strings.Contains(row, "[0]") {
+		t.Fatalf("status text missing: %q", row)
+	}
+}
+
+func TestCompositorWindowListWithNotification(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	grid, err := c.Paint(Request{
+		Cols:        80,
+		Rows:        24,
+		ContentRows: 23,
+		Cfg:         config.DefaultRender(),
+		Status:      status.Context{Time: now, NotificationCount: 1},
+		Now:         now,
+		NotifyText:  "Build: ok",
+		NotifyWidth: 24,
+		Windows: []status.Window{
+			{Index: 0, Name: "sh", Active: true},
+			{Index: 1, Name: "vim"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := grid.TextRow(23)
+	if !strings.HasPrefix(row, "Build: ok") {
+		t.Fatalf("notify region = %q", row)
+	}
+	if !strings.Contains(row, "0:sh*") || !strings.Contains(row, "1:vim") {
+		t.Fatalf("window list missing beside notify: %q", row)
+	}
+	if !strings.Contains(row, "[1]") {
+		t.Fatalf("count missing: %q", row)
+	}
+	if strings.Contains(row[:24], "0:sh") {
+		t.Fatalf("window list overlapped notify: %q", row)
+	}
+}
+
+func TestLetterboxWindowListOnClientBottom(t *testing.T) {
+	t.Parallel()
+	session := Grid{Cols: 10, Rows: 4, Cells: make([]protocol.Cell, 40)}
+	for i := range session.Cells {
+		session.Cells[i] = blankProto()
+	}
+	out := LetterboxStatus(session, 40, 8, StatusBar{
+		Text:        "09:08  [0]",
+		Align:       "right",
+		Windows:     []status.Window{{Index: 0, Name: "sh", Active: true}, {Index: 1, Name: "vim"}},
+		ShowWindows: true,
+	})
+	bottom := out.TextRow(7)
+	if !strings.Contains(bottom, "0:sh*") || !strings.Contains(bottom, "1:vim") {
+		t.Fatalf("letterbox windows = %q", bottom)
+	}
+	if !strings.Contains(bottom, "09:08") || !strings.Contains(bottom, "[0]") {
+		t.Fatalf("letterbox status = %q", bottom)
+	}
+	if strings.Contains(out.TextRow(3), "0:sh") {
+		t.Fatalf("window list stayed on session bottom: %q", out.TextRow(3))
+	}
+
+	withNotify := LetterboxStatus(session, 40, 8, StatusBar{
+		Text:        "09:08  [1]",
+		Align:       "right",
+		NotifyText:  "Build: ok",
+		NotifyWidth: 12,
+		Windows:     []status.Window{{Index: 0, Name: "sh", Active: true}},
+		ShowWindows: true,
+	})
+	bottom = withNotify.TextRow(7)
+	if !strings.HasPrefix(bottom, "Build: ok") {
+		t.Fatalf("letterbox notify = %q", bottom)
+	}
+	if !strings.Contains(bottom, "0:sh*") {
+		t.Fatalf("letterbox windows with notify = %q", bottom)
+	}
+	if !strings.Contains(bottom, "[1]") {
+		t.Fatalf("letterbox count missing: %q", bottom)
+	}
+}
+
+func rowHasActiveAttr(g Grid, y int, label string) bool {
+	row := g.TextRow(y)
+	idx := strings.Index(row, label)
+	if idx < 0 {
+		return false
+	}
+	col := 0
+	seen := 0
+	for x := 0; x < g.Cols && seen < idx; x++ {
+		c := g.At(x, y)
+		if c.Width == 0 {
+			continue
+		}
+		r := c.Rune
+		if r == 0 {
+			r = ' '
+		}
+		seen += len(string(r))
+		col = x
+	}
+	_ = col
+	// Walk again to the first cell of the label.
+	seen = 0
+	for x := 0; x < g.Cols; x++ {
+		c := g.At(x, y)
+		if c.Width == 0 {
+			continue
+		}
+		r := c.Rune
+		if r == 0 {
+			r = ' '
+		}
+		if seen == idx {
+			return c.Attr&(1<<0) != 0 && c.Attr&(1<<5) != 0
+		}
+		seen += len(string(r))
+	}
+	return false
+}
+
 func TestPaintOverrideDrawsCopyViewport(t *testing.T) {
 	c, err := New()
 	if err != nil {
