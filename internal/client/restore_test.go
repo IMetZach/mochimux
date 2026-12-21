@@ -158,12 +158,6 @@ func TestAttachPanicRestoresTTY(t *testing.T) {
 }
 
 func TestAttachSignalRestoresTTY(t *testing.T) {
-	if raceEnabled {
-		// Daifuku v0.2.0 closes its event channel on the read loop while
-		// the signal watcher may still be sending SignalEvent. The
-		// non-race run still checks that SIGINT and SIGTERM restore the tty.
-		t.Skip("Daifuku signal delivery races Close under the race detector")
-	}
 	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			tty, before := openClientTTY(t)
