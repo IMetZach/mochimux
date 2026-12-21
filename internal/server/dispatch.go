@@ -116,8 +116,12 @@ func (s *Server) dispatch(cl *peer, cmd protocol.Command) dispatchOut {
 		return s.cmdShowMessages(cl, cmd.Args)
 	case "clock-mode":
 		return s.cmdClockMode(cl, cmd.Args)
-	case "copy-mode", "paste-buffer", "list-buffers":
-		return fail(fmt.Sprintf("%s is not implemented yet", cmd.Name))
+	case "copy-mode":
+		return s.cmdCopyMode(cl, cmd.Args)
+	case "paste-buffer":
+		return s.cmdPasteBuffer(cl, cmd.Args)
+	case "list-buffers":
+		return s.cmdListBuffers(cl, cmd.Args)
 	case "play-notifications":
 		return s.cmdPlayNotifications(cl, cmd.Args)
 	case "clear-notifications":

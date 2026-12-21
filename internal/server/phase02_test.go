@@ -259,7 +259,7 @@ func attachRaw(t *testing.T, socket, session string, cols, rows uint16) *rawClie
 	if _, ok := msg.(protocol.HelloOK); !ok {
 		t.Fatalf("handshake %T", msg)
 	}
-	rc := &rawClient{conn: conn, ch: make(chan protocol.Message, 32)}
+	rc := &rawClient{conn: conn, ch: make(chan protocol.Message, 512)}
 	go func() {
 		for {
 			m, err := protocol.Read(conn)

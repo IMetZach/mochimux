@@ -37,6 +37,7 @@ func TestRoundTripEveryPhase01Message(t *testing.T) {
 		FrameFull{Cols: 2, Rows: 1, Cells: []Cell{{Rune: 'A', Width: 1}, {Rune: 'B', Width: 1}}},
 		FrameDiff{Cols: 2, Rows: 1, Cells: []DiffCell{{X: 1, Y: 0, Cell: Cell{Rune: 'Z', Width: 1}}}},
 		Cursor{X: 3, Y: 4, Visible: true},
+		Clipboard{Text: "hi"},
 		Command{Name: "detach-client", Args: []string{"-t", "0"}},
 		CommandResult{OK: true, Text: "0: 1 panes"},
 		CommandResult{OK: false, Error: "no such session"},

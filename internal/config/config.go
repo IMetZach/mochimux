@@ -302,6 +302,9 @@ func validate(raw rawFile, path string) (*File, error) {
 		f.HistoryLimit = *g.HistoryLimit
 	}
 	if g.CopyModeKeys != "" {
+		if g.CopyModeKeys != "vi" {
+			return nil, fmt.Errorf("config %s: copy_mode_keys %q is not supported (v1 implements vi)", label, g.CopyModeKeys)
+		}
 		f.CopyModeKeys = g.CopyModeKeys
 	}
 	if g.ClipboardMethod != "" {

@@ -122,6 +122,7 @@ func TestRejectInvalidValues(t *testing.T) {
 		{"bad prefix", strings.Replace(base, `prefix = "C-a"`, `prefix = "C-"`, 1), "prefix"},
 		{"duplicate percent", strings.Replace(base, `kill-pane = "x"`, `kill-pane = "%"`, 1), "duplicate"},
 		{"clipboard", strings.Replace(base, `clipboard_method = "osc52"`, `clipboard_method = "xclip"`, 1), "clipboard_method"},
+		{"copy keys", strings.Replace(base, `copy_mode_keys = "vi"`, `copy_mode_keys = "emacs"`, 1), "copy_mode_keys"},
 		{"notify mode", strings.Replace(base, `mode = "manual"`, `mode = "popup"`, 1), "notifications.mode"},
 	}
 	for _, tc := range cases {
@@ -169,7 +170,7 @@ func TestHistoryLimitZeroRejected(t *testing.T) {
 	t.Parallel()
 	base := strings.Replace(string(DefaultBytes()), "history_limit = 1000", "history_limit = 0", 1)
 	if _, err := Parse([]byte(base), "t"); err == nil {
-		t.Fatal("history_limit 0 should fail until Phase 06")
+		t.Fatal("history_limit 0 should fail")
 	}
 }
 

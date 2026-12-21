@@ -19,6 +19,7 @@ const (
 	overlayMessages
 	overlayClock
 	overlayNotifications
+	overlayBuffers
 )
 
 func (s *Server) initClientInput(cl *peer) {
@@ -108,6 +109,9 @@ func (s *Server) handleClientInput(sess *liveSession, cl *peer, data []byte) err
 	if overlay != overlayNone {
 		return s.feedDecodedBytes(sess, cl, pending, now)
 	}
+	if s.clientInCopy(cl) {
+		return s.feedCopyBytes(sess, cl, pending)
+	}
 	if cl.machine.Mode() == keys.ModePrefixWait {
 		return s.feedDecodedBytes(sess, cl, pending, now)
 	}
@@ -171,7 +175,7 @@ func (s *Server) handleDecodedKey(sess *liveSession, cl *peer, k keys.Key) error
 	}
 
 	switch overlay {
-	case overlayListKeys, overlayMessages, overlayClock, overlayNotifications:
+	case overlayListKeys, overlayMessages, overlayClock, overlayNotifications, overlayBuffers:
 		s.mu.Lock()
 		cl.overlay = overlayNone
 		s.mu.Unlock()
@@ -179,6 +183,10 @@ func (s *Server) handleDecodedKey(sess *liveSession, cl *peer, k keys.Key) error
 		return nil
 	case overlayPrompt:
 		return s.handlePromptKey(sess, cl, k)
+	}
+
+	if s.clientInCopy(cl) {
+		return s.handleCopyKey(sess, cl, k)
 	}
 
 	res := cl.machine.Feed(k, time.Now())
@@ -231,7 +239,7 @@ func (s *Server) runClientCommand(sess *liveSession, cl *peer, cmdline string) e
 		cl.detached = true
 		return nil
 	}
-	if cl.overlay != overlayNone {
+	if cl.overlay != overlayNone || name == "copy-mode" || name == "paste-buffer" || name == "list-buffers" {
 		s.sendFrame(sess, cl, true)
 	}
 	return nil
@@ -328,7 +336,7 @@ func (s *Server) formatListKeysLocked() string {
 		}
 		fmt.Fprintf(&b, "%s %s  %s\n", prefix, k, cmd)
 	}
-	b.WriteString("copy-mode keys arrive in a later phase\n")
+	b.WriteString("copy-mode (vi): h j k l w b 0 $ g G C-u C-d C-b C-f v V y q Escape\n")
 	b.WriteString("press any key to dismiss\n")
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -351,6 +359,15 @@ func (s *Server) applyConfig(f *config.File) {
 	s.opts.AutomaticRename = f.AutomaticRename
 	s.opts.RemainOnExit = f.RemainOnExit
 	s.opts.PaneBorder = f.PaneBorder
+	limit := f.HistoryLimit
+	if limit < 1 {
+		limit = config.DefaultHistoryLimit
+	}
+	for _, p := range s.panes {
+		if p != nil && p.Term != nil {
+			p.Term.SetHistoryLimit(limit)
+		}
+	}
 	if s.notes != nil {
 		s.notes.SetMax(f.NotifyMaxQueue)
 		if s.play.Active && !s.notes.Contains(s.play.ID) {

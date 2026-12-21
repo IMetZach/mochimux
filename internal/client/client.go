@@ -15,6 +15,7 @@ import (
 
 	"github.com/IMetZach/daifuku"
 
+	"github.com/IMetZach/mochimux/internal/osc52"
 	"github.com/IMetZach/mochimux/internal/protocol"
 	"github.com/IMetZach/mochimux/internal/transport"
 )
@@ -283,6 +284,13 @@ func Attach(cfg Config) error {
 					errCh <- err
 					return
 				}
+			case protocol.Clipboard:
+				// The client owns the outer tty, so it emits OSC 52.
+				// An oversize payload is skipped; paste-buffer still works.
+				if err := EmitClipboard(cfg.Out, m.Text); err != nil {
+					errCh <- err
+					return
+				}
 			case protocol.Layout:
 				// The server owns geometry. The client does not compute splits.
 			case protocol.SessionList:
@@ -314,6 +322,17 @@ func Attach(cfg Config) error {
 	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, syscall.ECONNRESET) {
 		return nil
 	}
+	return err
+}
+
+// EmitClipboard writes an OSC 52 sequence for text to the outer terminal.
+// It does nothing when text is empty or longer than the OSC 52 cap.
+func EmitClipboard(w io.Writer, text string) error {
+	frame, ok := osc52.Encode(text)
+	if !ok || w == nil {
+		return nil
+	}
+	_, err := w.Write(frame)
 	return err
 }
 

@@ -12,6 +12,11 @@ import (
 	"github.com/IMetZach/daifuku"
 )
 
+// maxOSCBytes bounds an OSC payload. OSC 52 of a 100 KiB clipboard is about
+// 137 KiB of base64, so the cap sits above that. A longer sequence is
+// discarded until its terminator.
+const maxOSCBytes = 256 << 10
+
 // Cell is one column of the live screen.
 type Cell struct {
 	Rune  rune
@@ -27,6 +32,7 @@ func blankCell(st daifuku.Style) Cell {
 type buffer struct {
 	cols, rows int
 	cells      []Cell
+	wrapped    []bool
 	cx, cy     int
 	savedX     int
 	savedY     int
@@ -40,7 +46,7 @@ func newBuffer(cols, rows int) *buffer {
 	if rows < 1 {
 		rows = 1
 	}
-	b := &buffer{cols: cols, rows: rows, cells: make([]Cell, cols*rows)}
+	b := &buffer{cols: cols, rows: rows, cells: make([]Cell, cols*rows), wrapped: make([]bool, rows)}
 	b.clear(daifuku.Style{})
 	return b
 }
@@ -66,6 +72,9 @@ func (b *buffer) clear(st daifuku.Style) {
 	for i := range b.cells {
 		b.cells[i] = blank
 	}
+	for i := range b.wrapped {
+		b.wrapped[i] = false
+	}
 }
 
 func (b *buffer) resize(cols, rows int, st daifuku.Style) {
@@ -88,8 +97,11 @@ func (b *buffer) resize(cols, rows int, st daifuku.Style) {
 		for x := 0; x < copyW; x++ {
 			nb.set(x, y, b.at(x, y))
 		}
+		if y < len(b.wrapped) {
+			nb.wrapped[y] = b.wrapped[y]
+		}
 	}
-	b.cols, b.rows, b.cells = nb.cols, nb.rows, nb.cells
+	b.cols, b.rows, b.cells, b.wrapped = nb.cols, nb.rows, nb.cells, nb.wrapped
 	if b.cx >= cols {
 		b.cx = cols - 1
 	}
@@ -126,8 +138,13 @@ type Term struct {
 	csi     []byte
 	osc     []byte
 	oscEsc  bool
+	oscDrop bool
 	str     []byte
 	strEsc  bool
+
+	history     History
+	bracketed   bool
+	pendingClip []string
 }
 
 type parseState int
@@ -148,6 +165,7 @@ func New(cols, rows int) *Term {
 		cursorOn:  true,
 		wrap:      true,
 		scrollBot: rows - 1,
+		history:   History{Limit: DefaultHistoryLimit},
 	}
 	if t.scrollBot < 0 {
 		t.scrollBot = 0
@@ -286,6 +304,7 @@ func (t *Term) feedEsc(data []byte) int {
 		t.state = stOSC
 		t.osc = t.osc[:0]
 		t.oscEsc = false
+		t.oscDrop = false
 		return 1
 	case 'P', '_', '^', 'X':
 		// DCS (sixel), APC (Kitty), PM, SOS: strip until ST.
@@ -348,29 +367,39 @@ func (t *Term) feedOSC(data []byte) int {
 		if t.oscEsc {
 			t.oscEsc = false
 			if c == '\\' {
-				t.dispatchOSC(t.osc)
+				if !t.oscDrop {
+					t.dispatchOSC(t.osc)
+				}
 				t.state = stGround
 				t.osc = t.osc[:0]
+				t.oscDrop = false
 				return i + 1
 			}
-			t.osc = append(t.osc, 0x1b, c)
+			if !t.oscDrop {
+				t.osc = append(t.osc, 0x1b, c)
+			}
 			continue
 		}
 		if c == 0x07 {
-			t.dispatchOSC(t.osc)
+			if !t.oscDrop {
+				t.dispatchOSC(t.osc)
+			}
 			t.state = stGround
 			t.osc = t.osc[:0]
+			t.oscDrop = false
 			return i + 1
 		}
 		if c == 0x1b {
 			t.oscEsc = true
 			continue
 		}
+		if t.oscDrop {
+			continue
+		}
 		t.osc = append(t.osc, c)
-		if len(t.osc) > 4096 {
-			t.state = stGround
+		if len(t.osc) > maxOSCBytes {
+			t.oscDrop = true
 			t.osc = t.osc[:0]
-			return i + 1
 		}
 	}
 	return len(data)
@@ -425,6 +454,7 @@ func (t *Term) putRune(r rune) {
 	b := t.buf()
 	if b.cx+w > b.cols {
 		if t.wrap {
+			t.markWrapped(b)
 			b.cx = 0
 			t.lineFeedLocked()
 		} else {
@@ -514,8 +544,25 @@ func (t *Term) scrollUp(n int) {
 	if bot >= b.rows {
 		bot = b.rows - 1
 	}
+	if top < 0 {
+		top = 0
+	}
 	if n < 1 {
 		n = 1
+	}
+	region := bot - top + 1
+	if region < 1 {
+		return
+	}
+	if n > region {
+		n = region
+	}
+	// Only the primary screen, and only when the scroll region includes the
+	// top row, moves a line off the screen and into history.
+	if !t.useAlt && top == 0 {
+		for i := 0; i < n; i++ {
+			t.pushHistory(b, i)
+		}
 	}
 	blank := blankCell(t.style)
 	for y := top; y <= bot; y++ {
@@ -527,7 +574,25 @@ func (t *Term) scrollUp(n int) {
 				b.set(x, y, blank)
 			}
 		}
+		t.shiftWrapped(b, y, src, bot)
 	}
+}
+
+func (t *Term) markWrapped(b *buffer) {
+	if b.cy >= 0 && b.cy < len(b.wrapped) {
+		b.wrapped[b.cy] = true
+	}
+}
+
+func (t *Term) shiftWrapped(b *buffer, y, src, bot int) {
+	if y < 0 || y >= len(b.wrapped) {
+		return
+	}
+	if src <= bot && src >= 0 && src < len(b.wrapped) {
+		b.wrapped[y] = b.wrapped[src]
+		return
+	}
+	b.wrapped[y] = false
 }
 
 func (t *Term) scrollDown(n int) {
@@ -547,6 +612,13 @@ func (t *Term) scrollDown(n int) {
 				b.set(x, y, b.at(x, src))
 			} else {
 				b.set(x, y, blank)
+			}
+		}
+		if y >= 0 && y < len(b.wrapped) {
+			if src >= top && src < len(b.wrapped) {
+				b.wrapped[y] = b.wrapped[src]
+			} else {
+				b.wrapped[y] = false
 			}
 		}
 	}

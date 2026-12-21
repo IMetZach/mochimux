@@ -43,9 +43,11 @@ const (
 	TypeCursor        Type = "cursor"
 	TypeKey           Type = "key"
 
-	// Reserved for later phases. Receiving one of these in v1 is a protocol error.
-	TypeNotify   Type = "notify"
-	TypeCopyMode Type = "copy_mode"
+	// TypeNotify and TypeCopyMode stay reserved. v1 copy mode is painted by
+	// the server into frames, so CopyMode is not emitted or accepted.
+	TypeNotify    Type = "notify"
+	TypeCopyMode  Type = "copy_mode"
+	TypeClipboard Type = "clipboard"
 )
 
 // Hello modes.
@@ -265,6 +267,14 @@ type Cursor struct {
 
 func (Cursor) MsgType() Type { return TypeCursor }
 
+// Clipboard asks the client to write OSC 52 to its outer tty. Text is the
+// raw clipboard payload. The client encodes it; an oversize payload is not sent.
+type Clipboard struct {
+	Text string `json:"text"`
+}
+
+func (Clipboard) MsgType() Type { return TypeClipboard }
+
 // FormatSessionList renders a printable listing for the CLI.
 func FormatSessionList(list SessionList) string {
 	if len(list.Sessions) == 0 {
@@ -373,6 +383,8 @@ func Unmarshal(payload []byte) (Message, error) {
 		return decodeBody[FrameDiff](env.Body)
 	case TypeCursor:
 		return decodeBody[Cursor](env.Body)
+	case TypeClipboard:
+		return decodeBody[Clipboard](env.Body)
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknownType, env.Type)
 	}
