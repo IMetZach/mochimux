@@ -13,6 +13,8 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/IMetZach/daifuku"
+
 	"github.com/IMetZach/mochimux/internal/protocol"
 	"github.com/IMetZach/mochimux/internal/transport"
 )
@@ -59,7 +61,7 @@ func Attach(cfg Config) error {
 		cfg.Out = os.Stdout
 	}
 	if cfg.Display == nil {
-		cfg.Display = WriterDisplay{W: cfg.Out}
+		cfg.Display = &WriterDisplay{W: cfg.Out}
 	}
 	if cfg.Term == "" {
 		cfg.Term = os.Getenv("TERM")
@@ -69,13 +71,10 @@ func Attach(cfg Config) error {
 	}
 
 	restore := func() {}
-	if cfg.TTY != nil && term.IsTerminal(int(cfg.TTY.Fd())) {
+	var scr *daifuku.Screen
+	useDaifuku := cfg.TTY != nil && term.IsTerminal(int(cfg.TTY.Fd()))
+	if useDaifuku {
 		fd := int(cfg.TTY.Fd())
-		old, err := term.MakeRaw(fd)
-		if err != nil {
-			return fmt.Errorf("raw mode: %w", err)
-		}
-		restore = func() { _ = term.Restore(fd, old) }
 		if cfg.Cols == 0 || cfg.Rows == 0 {
 			w, h, err := term.GetSize(fd)
 			if err == nil {
@@ -83,6 +82,38 @@ func Attach(cfg Config) error {
 				cfg.Rows = uint16(h)
 			}
 		}
+		out := cfg.Out
+		if f, ok := cfg.Out.(*os.File); ok {
+			out = f
+		} else if cfg.TTY != nil {
+			out = cfg.TTY
+		}
+		var err error
+		// Presenter strategy: open Daifuku on the client tty only to blit
+		// the server's cell grid and to read Events. Pane planes and layout
+		// stay on the server.
+		scr, err = daifuku.Open(
+			daifuku.WithInput(cfg.TTY),
+			daifuku.WithOutput(out),
+			daifuku.WithGraphics(daifuku.GraphicsNone),
+		)
+		if err != nil {
+			return fmt.Errorf("daifuku: %w", err)
+		}
+		restore = func() { _ = scr.Close() }
+		if cfg.Display == nil || isWriterDisplay(cfg.Display) {
+			cfg.Display = NewDaifukuDisplay(scr)
+		}
+		if w, h := scr.Size(); w > 0 && h > 0 {
+			cfg.Cols, cfg.Rows = uint16(w), uint16(h)
+		}
+	} else if cfg.TTY != nil && term.IsTerminal(int(cfg.TTY.Fd())) {
+		fd := int(cfg.TTY.Fd())
+		old, err := term.MakeRaw(fd)
+		if err != nil {
+			return fmt.Errorf("raw mode: %w", err)
+		}
+		restore = func() { _ = term.Restore(fd, old) }
 	}
 	defer restore()
 
@@ -159,37 +190,70 @@ func Attach(cfg Config) error {
 		}
 	}()
 
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			n, err := cfg.In.Read(buf)
-			if n > 0 {
-				data := buf[:n]
-				if i := indexByte(data, DetachByte); i >= 0 {
-					if i > 0 {
-						_ = lc.write(protocol.Input{Data: append([]byte(nil), data[:i]...)})
-					}
-					_ = lc.write(protocol.Command{Name: "detach-client"})
-					if i+1 < n {
-						// remaining bytes after detach are dropped; client is leaving
-					}
+	if scr != nil {
+		go func() {
+			for ev := range scr.Events() {
+				select {
+				case <-done:
 					return
+				default:
 				}
-				if werr := lc.write(protocol.Input{Data: append([]byte(nil), data...)}); werr != nil {
-					errCh <- werr
+				switch e := ev.(type) {
+				case daifuku.KeyEvent:
+					if e.Key.IsCtrl('\\') {
+						_ = lc.write(protocol.Command{Name: "detach-client"})
+						return
+					}
+					if data := KeyBytes(e.Key); len(data) > 0 {
+						if werr := lc.write(protocol.Input{Data: data}); werr != nil {
+							errCh <- werr
+							return
+						}
+					}
+				case daifuku.PasteEvent:
+					if e.Text != "" {
+						_ = lc.write(protocol.Input{Data: []byte(e.Text)})
+					}
+				case daifuku.ResizeEvent:
+					_ = lc.write(protocol.Resize{Cols: uint16(e.Width), Rows: uint16(e.Height)})
+					_ = cfg.Display.Resize(e.Width, e.Height)
+				case daifuku.SignalEvent:
+					_ = conn.Close()
+					errCh <- nil
 					return
 				}
 			}
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					_ = lc.write(protocol.Command{Name: "detach-client"})
+		}()
+	} else {
+		go func() {
+			buf := make([]byte, 4096)
+			for {
+				n, err := cfg.In.Read(buf)
+				if n > 0 {
+					data := buf[:n]
+					if i := indexByte(data, DetachByte); i >= 0 {
+						if i > 0 {
+							_ = lc.write(protocol.Input{Data: append([]byte(nil), data[:i]...)})
+						}
+						_ = lc.write(protocol.Command{Name: "detach-client"})
+						return
+					}
+					if werr := lc.write(protocol.Input{Data: append([]byte(nil), data...)}); werr != nil {
+						errCh <- werr
+						return
+					}
+				}
+				if err != nil {
+					if errors.Is(err, io.EOF) {
+						_ = lc.write(protocol.Command{Name: "detach-client"})
+						return
+					}
+					errCh <- err
 					return
 				}
-				errCh <- err
-				return
 			}
-		}
-	}()
+		}()
+	}
 
 	go func() {
 		for {
@@ -204,9 +268,23 @@ func Attach(cfg Config) error {
 					errCh <- err
 					return
 				}
+			case protocol.FrameFull:
+				if err := cfg.Display.ApplyFull(m); err != nil {
+					errCh <- err
+					return
+				}
+			case protocol.FrameDiff:
+				if err := cfg.Display.ApplyDiff(m); err != nil {
+					errCh <- err
+					return
+				}
+			case protocol.Cursor:
+				if err := cfg.Display.ApplyCursor(m); err != nil {
+					errCh <- err
+					return
+				}
 			case protocol.Layout:
-				// Phase 02: the server owns geometry and has already resized
-				// ptys. The thin client stores nothing visible until Phase 03.
+				// The server owns geometry. The client does not compute splits.
 			case protocol.SessionList:
 				// Control-mode listing; attach ignores it.
 			case protocol.Detach:
@@ -237,6 +315,11 @@ func Attach(cfg Config) error {
 		return nil
 	}
 	return err
+}
+
+func isWriterDisplay(d Display) bool {
+	_, ok := d.(*WriterDisplay)
+	return ok
 }
 
 func indexByte(b []byte, c byte) int {

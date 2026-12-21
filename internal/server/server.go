@@ -33,12 +33,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/IMetZach/mochimux/internal/config"
 	"github.com/IMetZach/mochimux/internal/layout"
 	"github.com/IMetZach/mochimux/internal/paths"
 	"github.com/IMetZach/mochimux/internal/protocol"
 	"github.com/IMetZach/mochimux/internal/ptyx"
+	"github.com/IMetZach/mochimux/internal/render"
 	"github.com/IMetZach/mochimux/internal/session"
+	"github.com/IMetZach/mochimux/internal/status"
 	"github.com/IMetZach/mochimux/internal/transport"
+	"github.com/IMetZach/mochimux/internal/vt"
 )
 
 // Config controls a server process.
@@ -48,15 +52,18 @@ type Config struct {
 	Logger     *log.Logger
 	Shell      string
 	Options    session.Options
+	Render     config.Render
 }
 
 // Server is the multiplexer process state.
 type Server struct {
-	cfg  Config
-	tr   transport.Transport
-	ln   transport.Listener
-	log  *log.Logger
-	opts session.Options
+	cfg    Config
+	tr     transport.Transport
+	ln     transport.Listener
+	log    *log.Logger
+	opts   session.Options
+	render config.Render
+	comp   *render.Compositor
 
 	mu       sync.Mutex
 	sessions map[string]*liveSession
@@ -94,6 +101,8 @@ type peer struct {
 	sess     string
 	cols     uint16
 	rows     uint16
+	last     render.Grid
+	haveLast bool
 }
 
 func (c *peer) write(msg protocol.Message) error {
@@ -126,12 +135,25 @@ func Run(cfg Config) error {
 	if opts == (session.Options{}) {
 		opts = session.DefaultOptions()
 	}
+	rnd := cfg.Render
+	if rnd == (config.Render{}) {
+		rnd = config.DefaultRender()
+	}
+	rnd = rnd.Normalize()
+	opts.PaneBorder = rnd.PaneBorder
+
+	comp, err := render.New()
+	if err != nil {
+		return err
+	}
 
 	s := &Server{
 		cfg:      cfg,
 		tr:       transport.Unix{},
 		log:      logger,
 		opts:     opts,
+		render:   rnd,
+		comp:     comp,
 		sessions: make(map[string]*liveSession),
 		panes:    make(map[session.PaneID]*session.Pane),
 		owner:    make(map[session.PaneID]paneOwner),
@@ -139,14 +161,19 @@ func Run(cfg Config) error {
 	}
 	ln, err := s.tr.Listen(cfg.SocketPath)
 	if err != nil {
+		comp.Close()
 		return err
 	}
 	s.ln = ln
 	if err := writePID(cfg.SocketPath); err != nil {
 		_ = ln.Close()
+		comp.Close()
 		return err
 	}
 	defer s.cleanup()
+	defer comp.Close()
+
+	go s.clockLoop()
 
 	s.log.Printf("listening on %s", cfg.SocketPath)
 
@@ -335,7 +362,6 @@ func (s *Server) attach(cl *peer, sess *liveSession, hello protocol.Hello) {
 	s.recomputeSizeLocked(sess)
 	s.relayoutLocked(sess)
 	layoutMsg := s.layoutMessageLocked(sess)
-	replay := s.activeReplayLocked(sess)
 	s.mu.Unlock()
 
 	defer s.detachClient(sess, cl)
@@ -343,12 +369,7 @@ func (s *Server) attach(cl *peer, sess *liveSession, hello protocol.Hello) {
 	if err := cl.write(layoutMsg); err != nil {
 		return
 	}
-	if len(replay) > 0 {
-		paneID := layoutMsg.ActivePane
-		if err := cl.write(protocol.Output{Data: replay, Pane: paneID}); err != nil {
-			return
-		}
-	}
+	s.sendFrame(sess, cl, true)
 
 	for {
 		msg, err := protocol.Read(cl.conn)
@@ -418,6 +439,7 @@ func (s *Server) resizeClient(sess *liveSession, cl *peer, cols, rows uint16) {
 	s.relayoutLocked(sess)
 	s.mu.Unlock()
 	s.broadcastLayout(sess)
+	s.broadcastFrames(sess, true)
 }
 
 func (s *Server) detachClient(sess *liveSession, cl *peer) {
@@ -431,6 +453,7 @@ func (s *Server) detachClient(sess *liveSession, cl *peer) {
 	s.mu.Unlock()
 	if !closed {
 		s.broadcastLayout(sess)
+		s.broadcastFrames(sess, true)
 	}
 }
 
@@ -481,6 +504,9 @@ func (s *Server) relayoutLocked(sess *liveSession) {
 			continue
 		}
 		p.Cols, p.Rows = r.W, r.H
+		if p.Term != nil && r.W > 0 && r.H > 0 {
+			p.Term.Resize(r.W, r.H)
+		}
 		if p.PTY != nil && r.W > 0 && r.H > 0 {
 			_ = p.PTY.Resize(uint16(r.W), uint16(r.H))
 		}
@@ -580,48 +606,175 @@ func (s *Server) broadcastLayout(sess *liveSession) {
 	for _, cl := range clients {
 		_ = cl.write(msg)
 	}
-}
-
-func (s *Server) broadcastOutput(sess *liveSession, pane session.PaneID, chunk []byte) {
-	s.mu.Lock()
-	if sess.closed {
-		s.mu.Unlock()
-		return
-	}
-	win := sess.CurrentWindow()
-	if win == nil || win.Active != pane {
-		s.mu.Unlock()
-		return
-	}
-	clients := clientList(sess)
-	s.mu.Unlock()
-	msg := protocol.Output{Data: chunk, Pane: session.FormatPaneID(pane)}
-	for _, cl := range clients {
-		_ = cl.write(msg)
-	}
+	s.broadcastFrames(sess, true)
 }
 
 func (s *Server) broadcastReplay(sess *liveSession) {
+	s.broadcastFrames(sess, true)
+}
+
+func (s *Server) clockLoop() {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-t.C:
+			s.mu.Lock()
+			sessions := make([]*liveSession, 0, len(s.sessions))
+			for _, sess := range s.sessions {
+				if len(sess.clients) > 0 {
+					sessions = append(sessions, sess)
+				}
+			}
+			s.mu.Unlock()
+			for _, sess := range sessions {
+				s.broadcastFrames(sess, false)
+			}
+		}
+	}
+}
+
+func (s *Server) paintLocked(sess *liveSession) (render.Grid, string, error) {
+	win := sess.CurrentWindow()
+	cols, rows := sess.ClientCols, sess.ClientRows
+	if cols < 1 {
+		cols = 80
+	}
+	if rows < 1 {
+		rows = 24
+	}
+	req := render.Request{
+		Cols:        cols,
+		Rows:        rows,
+		ContentRows: sess.Rows,
+		Cfg:         s.render,
+		Now:         time.Now(),
+		Status: status.Context{
+			NotificationCount: 0,
+			SessionName:       sess.Name,
+		},
+	}
+	if win != nil {
+		req.Status.WindowIndex = win.Index
+		req.Status.WindowName = win.Name
+		req.Status.PaneID = session.FormatPaneID(win.Active)
+		opt := session.LayoutOptions(s.opts)
+		var g layout.Geom
+		if win.Zoomed {
+			g = layout.ZoomGeom(uint32(win.Active), sess.Cols, sess.Rows)
+		} else if win.Layout != nil {
+			g, _ = layout.Compute(win.Layout, sess.Cols, sess.Rows, opt)
+		}
+		req.Borders = g.Borders
+		req.Active = g.Leaves[uint32(win.Active)]
+		for _, id := range layout.Leaves(win.Layout) {
+			r, ok := g.Leaves[id]
+			if !ok {
+				continue
+			}
+			p := s.panes[session.PaneID(id)]
+			if p == nil {
+				continue
+			}
+			req.Panes = append(req.Panes, render.PaneView{
+				ID:     id,
+				Rect:   r,
+				Term:   p.Term,
+				Active: session.PaneID(id) == win.Active,
+			})
+		}
+	}
+	grid, err := s.comp.Paint(req)
+	text := status.Expand(s.render.StatusFormat, status.Context{
+		Time:              req.Now,
+		NotificationCount: 0,
+		SessionName:       req.Status.SessionName,
+		WindowIndex:       req.Status.WindowIndex,
+		WindowName:        req.Status.WindowName,
+		PaneID:            req.Status.PaneID,
+	})
+	return grid, text, err
+}
+
+func (s *Server) clientGridLocked(sess *liveSession, cl *peer, sessionGrid render.Grid, statusText string) render.Grid {
+	cc, rr := int(cl.cols), int(cl.rows)
+	if cc < 1 {
+		cc = sessionGrid.Cols
+	}
+	if rr < 1 {
+		rr = sessionGrid.Rows
+	}
+	if cc == sessionGrid.Cols && rr == sessionGrid.Rows {
+		return sessionGrid
+	}
+	return render.Letterbox(sessionGrid, cc, rr, statusText, s.render.StatusAlign)
+}
+
+func (s *Server) sendFrame(sess *liveSession, cl *peer, full bool) {
 	s.mu.Lock()
-	if sess.closed {
+	if sess.closed || s.comp == nil {
 		s.mu.Unlock()
 		return
 	}
-	replay := s.activeReplayLocked(sess)
-	win := sess.CurrentWindow()
-	pane := ""
-	if win != nil {
-		pane = session.FormatPaneID(win.Active)
-	}
-	clients := clientList(sess)
-	s.mu.Unlock()
-	if len(replay) == 0 {
+	grid, text, err := s.paintLocked(sess)
+	if err != nil {
+		s.mu.Unlock()
+		s.log.Printf("paint: %v", err)
 		return
 	}
-	msg := protocol.Output{Data: replay, Pane: pane}
-	for _, cl := range clients {
-		_ = cl.write(msg)
+	clientGrid := s.clientGridLocked(sess, cl, grid, text)
+	prev := cl.last
+	have := cl.haveLast
+	cl.last = clientGrid
+	cl.haveLast = true
+	s.mu.Unlock()
+	s.writeGrid(cl, clientGrid, prev, have && !full)
+}
+
+func (s *Server) broadcastFrames(sess *liveSession, full bool) {
+	s.mu.Lock()
+	if sess.closed || s.comp == nil {
+		s.mu.Unlock()
+		return
 	}
+	grid, text, err := s.paintLocked(sess)
+	if err != nil {
+		s.mu.Unlock()
+		s.log.Printf("paint: %v", err)
+		return
+	}
+	type out struct {
+		cl   *peer
+		grid render.Grid
+		prev render.Grid
+		have bool
+	}
+	var batch []out
+	for cl := range sess.clients {
+		cg := s.clientGridLocked(sess, cl, grid, text)
+		batch = append(batch, out{cl: cl, grid: cg, prev: cl.last, have: cl.haveLast})
+		cl.last = cg
+		cl.haveLast = true
+	}
+	s.mu.Unlock()
+	for _, item := range batch {
+		s.writeGrid(item.cl, item.grid, item.prev, item.have && !full)
+	}
+}
+
+func (s *Server) writeGrid(cl *peer, grid, prev render.Grid, tryDiff bool) {
+	if tryDiff {
+		diff := render.Diff(prev, grid)
+		if diff != nil && len(diff) < len(grid.Cells) {
+			_ = cl.write(protocol.FrameDiff{Cols: grid.Cols, Rows: grid.Rows, Cells: diff})
+			_ = cl.write(protocol.Cursor{X: grid.CursorX, Y: grid.CursorY, Visible: grid.CursorOn})
+			return
+		}
+	}
+	_ = cl.write(render.FullFrame(grid))
+	_ = cl.write(protocol.Cursor{X: grid.CursorX, Y: grid.CursorY, Visible: grid.CursorOn})
 }
 
 func clientList(sess *liveSession) []*peer {
@@ -657,6 +810,7 @@ func (s *Server) spawnPane(cols, rows int) (*session.Pane, error) {
 		Cols:  cols,
 		Rows:  rows,
 		Title: title,
+		Term:  vt.New(cols, rows),
 	}
 	s.panes[id] = pane
 	s.wg.Add(1)
@@ -674,7 +828,21 @@ func (s *Server) pumpPane(pane *session.Pane) {
 		if n > 0 {
 			chunk := append([]byte(nil), buf[:n]...)
 			pane.AppendReplay(chunk)
-			if title, ok := session.ParseOSCTitle(chunk); ok {
+			if pane.Term != nil {
+				pane.Term.Feed(chunk)
+				if title := pane.Term.Title(); title != "" {
+					s.mu.Lock()
+					pane.Title = title
+					own := s.owner[pane.ID]
+					sess := s.sessions[own.session]
+					if sess != nil {
+						if win := sess.Windows[own.window]; win != nil && win.Active == pane.ID {
+							s.autoRenameLocked(win)
+						}
+					}
+					s.mu.Unlock()
+				}
+			} else if title, ok := session.ParseOSCTitle(chunk); ok {
 				s.mu.Lock()
 				pane.Title = title
 				own := s.owner[pane.ID]
@@ -691,7 +859,7 @@ func (s *Server) pumpPane(pane *session.Pane) {
 			sess := s.sessions[own.session]
 			s.mu.Unlock()
 			if sess != nil {
-				s.broadcastOutput(sess, pane.ID, chunk)
+				s.broadcastFrames(sess, false)
 			}
 		}
 		if err != nil {

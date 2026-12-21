@@ -136,7 +136,7 @@ func TestRemainOnExitFalseRemovesPane(t *testing.T) {
 			Session:   "0",
 			In:        inR,
 			Out:       &out,
-			Display:   client.WriterDisplay{W: &out},
+			Display:   &client.WriterDisplay{W: &out},
 			Cols:      80,
 			Rows:      24,
 			Term:      "screen-256color",

@@ -3,8 +3,12 @@ module github.com/IMetZach/mochimux
 go 1.27
 
 require (
+	github.com/IMetZach/daifuku v0.2.0
 	github.com/creack/pty v1.1.24
 	golang.org/x/term v0.49.0
 )
 
-require golang.org/x/sys v0.51.0 // indirect
+require (
+	github.com/rivo/uniseg v0.4.7 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+)

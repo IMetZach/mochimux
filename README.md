@@ -2,11 +2,13 @@
 
 A client/server terminal multiplexer written in Go, built on the Daifuku TUI library. Classic tmux/screen-style sessions, panes, and detachable clients, with a configurable notification region.
 
-## Phase 02
+## Phase 03
 
-This tree implements Phase 02 on top of Phase 01: sessions, windows, and panes with tmux-style `%N` IDs, a nested split tree, multi-client shared view, and minimum-size session geometry. Drawing with Daifuku is Phase 03; until then the client still dumps the active pane's bytes.
+This tree implements Phase 03 on top of Phases 01 and 02. The server owns a Daifuku compositor (`WithoutTTY`): each pane's pty output is fed through an in-tree terminal emulator onto a plane, nested splits are drawn with single-line borders (on by default), and a bottom, right-aligned status line expands `#{time}  [#{notification_count}]`. `#{time}` is local `15:04`. The client stays thin: it opens Daifuku on the real tty only to blit cell-grid frames and to read input events.
 
-Window indices are stable (killing a window does not renumber). Killing the last session exits the server. Layout reserves one status row and, by default, 1-cell border slots so Phase 03 can paint without a surprise pty resize.
+A client larger than the session size draws the session at the origin, fills the remainder with a dotted cell, and keeps the status line on the client's bottom row, right-aligned to the client width.
+
+Window indices are stable (killing a window does not renumber). Killing the last session exits the server.
 
 ```
 go build -o mochimux ./cmd/mochimux
@@ -20,6 +22,6 @@ go build -o mochimux ./cmd/mochimux
 ./mochimux kill-server      # stop the server
 ```
 
-Detach with **Ctrl-\\** or by sending `SIGUSR1` to the client. The prefix key arrives in a later phase; commands are invoked by name.
+Detach with **Ctrl-\\** or by sending `SIGUSR1` to the client. The prefix key arrives in a later phase; commands are invoked by name. Splits show single-line borders; the status line sits on the bottom row.
 
 TCP flags (`--tcp`, `-H`) are parsed and refused. The default carrier is a Unix socket under a `0700` directory (`$XDG_RUNTIME_DIR/mochimux-<uid>/` or `/tmp/mochimux-<uid>/`), mode `0600`.

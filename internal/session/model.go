@@ -6,6 +6,7 @@ import (
 
 	"github.com/IMetZach/mochimux/internal/layout"
 	"github.com/IMetZach/mochimux/internal/ptyx"
+	"github.com/IMetZach/mochimux/internal/vt"
 )
 
 const replayLimit = 64 << 10
@@ -37,6 +38,7 @@ type Pane struct {
 	Rows  int
 	Title string
 	Dead  bool
+	Term  *vt.Term
 
 	mu     sync.Mutex
 	replay []byte
