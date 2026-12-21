@@ -34,9 +34,10 @@ const (
 	TypeDetach        Type = "detach"
 	TypeExit          Type = "exit"
 	TypeError         Type = "error"
+	TypeLayout        Type = "layout"
+	TypeSessionList   Type = "session_list"
 
 	// Reserved for later phases. Receiving one of these in v1 is a protocol error.
-	TypeLayout   Type = "layout"
 	TypeNotify   Type = "notify"
 	TypeCopyMode Type = "copy_mode"
 )
@@ -104,9 +105,11 @@ type Resize struct {
 func (Resize) MsgType() Type { return TypeResize }
 
 // Output carries bytes for the client display. Phase 01 forwards pty output;
-// Phase 03 may send frame updates on the same message without a framing change.
+// Phase 02 tags the originating pane. Phase 03 may send frame updates on the
+// same message without a framing change.
 type Output struct {
 	Data []byte `json:"data"`
+	Pane string `json:"pane,omitempty"`
 }
 
 func (Output) MsgType() Type { return TypeOutput }
@@ -148,6 +151,66 @@ type Error struct {
 }
 
 func (Error) MsgType() Type { return TypeError }
+
+// LayoutPane is one visible pane rectangle in a Layout message.
+type LayoutPane struct {
+	ID     string `json:"id"`
+	X      int    `json:"x"`
+	Y      int    `json:"y"`
+	W      int    `json:"w"`
+	H      int    `json:"h"`
+	Active bool   `json:"active,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Dead   bool   `json:"dead,omitempty"`
+}
+
+// Layout is the current window tree as computed by the server. The client
+// does not calculate splits. Cols/Rows are the session content size.
+type Layout struct {
+	Session     string       `json:"session"`
+	WindowIndex int          `json:"window_index"`
+	WindowName  string       `json:"window_name,omitempty"`
+	Cols        int          `json:"cols"`
+	Rows        int          `json:"rows"`
+	ClientCols  int          `json:"client_cols"`
+	ClientRows  int          `json:"client_rows"`
+	ActivePane  string       `json:"active_pane"`
+	Zoomed      bool         `json:"zoomed,omitempty"`
+	Panes       []LayoutPane `json:"panes"`
+}
+
+func (Layout) MsgType() Type { return TypeLayout }
+
+// SessionInfo is one row of a SessionList.
+type SessionInfo struct {
+	Name     string `json:"name"`
+	Windows  int    `json:"windows"`
+	Panes    int    `json:"panes"`
+	Attached int    `json:"attached"`
+}
+
+// SessionList is the structured reply to list-sessions. CommandResult.Text
+// still carries a printable listing for the CLI.
+type SessionList struct {
+	Sessions []SessionInfo `json:"sessions"`
+}
+
+func (SessionList) MsgType() Type { return TypeSessionList }
+
+// FormatSessionList renders a printable listing for the CLI.
+func FormatSessionList(list SessionList) string {
+	if len(list.Sessions) == 0 {
+		return ""
+	}
+	out := ""
+	for i, sess := range list.Sessions {
+		if i > 0 {
+			out += "\n"
+		}
+		out += fmt.Sprintf("%s: %d windows, %d panes", sess.Name, sess.Windows, sess.Panes)
+	}
+	return out
+}
 
 type envelope struct {
 	Type Type            `json:"type"`
@@ -230,6 +293,10 @@ func Unmarshal(payload []byte) (Message, error) {
 		return decodeBody[Exit](env.Body)
 	case TypeError:
 		return decodeBody[Error](env.Body)
+	case TypeLayout:
+		return decodeBody[Layout](env.Body)
+	case TypeSessionList:
+		return decodeBody[SessionList](env.Body)
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknownType, env.Type)
 	}

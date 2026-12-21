@@ -8,7 +8,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
+	"unsafe"
 
 	"github.com/creack/pty"
 )
@@ -147,6 +152,32 @@ func (s *Session) Resize(cols, rows uint16) error {
 		return os.ErrClosed
 	}
 	return pty.Setsize(f, &pty.Winsize{Cols: cols, Rows: rows})
+}
+
+// ForegroundCommand returns the foreground process name on the pty, or "".
+func (s *Session) ForegroundCommand() string {
+	f := s.file()
+	if f == nil {
+		return ""
+	}
+	var pgrp int32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCGPGRP, uintptr(unsafe.Pointer(&pgrp)))
+	if errno != 0 || pgrp <= 0 {
+		return ""
+	}
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(int(pgrp)) + "/comm")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// CommandName is the basename of the spawned command, used as a fallback title.
+func CommandName(command string) string {
+	if command == "" {
+		return "sh"
+	}
+	return filepath.Base(command)
 }
 
 // Pid is the child process id.

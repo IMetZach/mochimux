@@ -19,6 +19,19 @@ func TestRoundTripEveryPhase01Message(t *testing.T) {
 		Input{Data: []byte("echo hello\n")},
 		Resize{Rows: 40, Cols: 120},
 		Output{Data: []byte("hello\r\n")},
+		Output{Data: []byte("pane\r\n"), Pane: "%0"},
+		Layout{
+			Session:     "0",
+			WindowIndex: 0,
+			WindowName:  "sh",
+			Cols:        80,
+			Rows:        23,
+			ClientCols:  80,
+			ClientRows:  24,
+			ActivePane:  "%0",
+			Panes:       []LayoutPane{{ID: "%0", W: 80, H: 23, Active: true}},
+		},
+		SessionList{Sessions: []SessionInfo{{Name: "0", Windows: 1, Panes: 1}}},
 		Command{Name: "detach-client", Args: []string{"-t", "0"}},
 		CommandResult{OK: true, Text: "0: 1 panes"},
 		CommandResult{OK: false, Error: "no such session"},
@@ -82,7 +95,7 @@ func TestUnknownTypeRejected(t *testing.T) {
 		t.Fatalf("error = %v, want ErrUnknownType", err)
 	}
 
-	for _, reserved := range []Type{TypeLayout, TypeNotify, TypeCopyMode} {
+	for _, reserved := range []Type{TypeNotify, TypeCopyMode} {
 		payload := []byte(`{"type":"` + string(reserved) + `","body":{}}`)
 		_, err := Unmarshal(payload)
 		if !errors.Is(err, ErrUnknownType) {

@@ -77,10 +77,47 @@ func MainIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, usage())
 		return ExitOK
 	default:
+		if isMuxCommand(cmd) {
+			return cmdDispatch(socket, cmd, rest, stdout, stderr)
+		}
 		fmt.Fprintf(stderr, "mochimux: unknown command %q\n", cmd)
 		fmt.Fprint(stderr, usage())
 		return ExitUsage
 	}
+}
+
+func isMuxCommand(name string) bool {
+	switch name {
+	case "detach-client", "kill-session", "rename-session", "choose-tree",
+		"new-window", "next-window", "previous-window", "kill-window",
+		"rename-window", "choose-window", "last-window",
+		"split-window", "kill-pane", "break-pane", "join-pane",
+		"resize-pane", "select-pane", "display-panes", "list-layout",
+		"has-session":
+		return true
+	default:
+		return false
+	}
+}
+
+func cmdDispatch(socket, name string, args []string, stdout, stderr io.Writer) int {
+	if !server.Alive(socket) {
+		fmt.Fprintln(stderr, "mochimux: no server running")
+		return ExitError
+	}
+	res, err := client.Control(transport.Unix{}, socket, protocol.Command{Name: name, Args: args})
+	if err != nil {
+		fmt.Fprintf(stderr, "mochimux: %v\n", err)
+		return ExitError
+	}
+	if !res.OK {
+		fmt.Fprintf(stderr, "mochimux: %s\n", res.Error)
+		return ExitError
+	}
+	if res.Text != "" {
+		fmt.Fprintln(stdout, res.Text)
+	}
+	return ExitOK
 }
 
 type globalOpts struct {
@@ -94,15 +131,16 @@ type globalOpts struct {
 func parseGlobal(args []string) (globalOpts, []string, error) {
 	var opts globalOpts
 	var rest []string
+	seenCmd := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--":
 			rest = append(rest, args[i+1:]...)
 			return opts, rest, nil
-		case a == "-h" || a == "--help":
+		case !seenCmd && (a == "-h" || a == "--help"):
 			opts.help = true
-		case a == "-V" || a == "--version":
+		case !seenCmd && (a == "-V" || a == "--version"):
 			opts.version = true
 		case a == "--tcp":
 			opts.tcp = true
@@ -124,6 +162,9 @@ func parseGlobal(args []string) (globalOpts, []string, error) {
 			opts.host = a[2:]
 		default:
 			rest = append(rest, a)
+			if !strings.HasPrefix(a, "-") {
+				seenCmd = true
+			}
 		}
 	}
 	return opts, rest, nil
@@ -320,6 +361,8 @@ Usage:
   mochimux new-session [-d] [-s name]  create a session
   mochimux ls | list-sessions          list sessions
   mochimux kill-server                 stop the server
+  mochimux <command> [flags]           run a multiplexer command on the server
+                                       (split-window, new-window, select-pane, …)
   mochimux version | -V                print version
   mochimux help | -h                   show this help
 
@@ -330,8 +373,12 @@ Flags:
 If a server is already running, bare mochimux attaches to the most recently
 used session (creating session 0 when the server has none).
 
-Detach (Phase 01): press Ctrl-\ or send SIGUSR1 to the client.
-The prefix key is wired in a later phase; detach-client is already a protocol command.
+Detach: press Ctrl-\ or send SIGUSR1 to the client.
+The prefix key is wired in a later phase; commands are invoked by name.
+
+Window indices are stable (killing a window does not renumber). The server
+exits when the last session is destroyed. One status row is reserved in
+layout geometry so Phase 03 does not need a surprise resize.
 
 Internal:
   mochimux server [-D]                 run the server (-D foreground)
