@@ -186,7 +186,7 @@ func TestListKeysAndShowMessages(t *testing.T) {
 func TestLaterPhaseCommandsAreRecognized(t *testing.T) {
 	socket, _ := startTestServer(t)
 	mustOK(t, socket, "new-session", "0")
-	for _, name := range []string{"copy-mode", "paste-buffer", "play-notifications"} {
+	for _, name := range []string{"copy-mode", "paste-buffer"} {
 		res := control(t, socket, name)
 		if res.OK {
 			t.Fatalf("%s should not succeed yet", name)

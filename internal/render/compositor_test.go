@@ -238,6 +238,62 @@ func TestCompositorBordersOff(t *testing.T) {
 	}
 }
 
+func TestNotificationRegionStaysOnStatusRow(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	root := layout.Leaf(0)
+	cols, rows := 80, 24
+	contentCols, contentRows := layout.ContentSize(cols, rows)
+	geom, err := layout.Compute(root, contentCols, contentRows, layout.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	term := vt.New(geom.Leaves[0].W, geom.Leaves[0].H)
+	term.Feed([]byte("PANECONTENT"))
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	grid, err := c.Paint(Request{
+		Cols:        cols,
+		Rows:        rows,
+		ContentRows: contentRows,
+		Panes: []PaneView{
+			{ID: 0, Rect: geom.Leaves[0], Term: term, Active: true},
+		},
+		Borders: geom.Borders,
+		Active:  geom.Leaves[0],
+		Cfg:     config.DefaultRender(),
+		Status: status.Context{
+			Time:              now,
+			NotificationCount: 1,
+			SessionName:       "0",
+		},
+		Now:         now,
+		NotifyText:  "Build: ok",
+		NotifyWidth: 24,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(grid.TextRow(0), "PANECONTENT") {
+		t.Fatalf("pane row covered: %q", grid.TextRow(0))
+	}
+	statusRow := grid.TextRow(rows - 1)
+	if !strings.HasPrefix(strings.TrimRight(statusRow, " "), "Build: ok") && !strings.HasPrefix(statusRow, "Build: ok") {
+		t.Fatalf("notify region = %q", statusRow)
+	}
+	if !strings.Contains(statusRow, "[1]") {
+		t.Fatalf("count missing: %q", statusRow)
+	}
+	for y := 0; y < rows-1; y++ {
+		if strings.Contains(grid.TextRow(y), "Build: ok") {
+			t.Fatalf("notification leaked onto pane row %d: %q", y, grid.TextRow(y))
+		}
+	}
+}
+
 func TestLetterboxStatusOnClientBottom(t *testing.T) {
 	t.Parallel()
 	session := Grid{Cols: 10, Rows: 4, Cells: make([]protocol.Cell, 40)}
@@ -257,5 +313,14 @@ func TestLetterboxStatusOnClientBottom(t *testing.T) {
 	}
 	if strings.Contains(out.TextRow(3), "09:08") {
 		t.Fatalf("status stayed on session bottom: %q", out.TextRow(3))
+	}
+
+	withNotify := LetterboxRegion(session, 16, 8, "09:08  [1]", "right", "Build: ok", 6)
+	bottom = withNotify.TextRow(7)
+	if !strings.HasPrefix(bottom, "Build:") {
+		t.Fatalf("letterbox notify = %q", bottom)
+	}
+	if !strings.Contains(bottom, "[1]") {
+		t.Fatalf("letterbox count missing: %q", bottom)
 	}
 }

@@ -36,6 +36,7 @@ import (
 	"github.com/IMetZach/mochimux/internal/config"
 	"github.com/IMetZach/mochimux/internal/keys"
 	"github.com/IMetZach/mochimux/internal/layout"
+	"github.com/IMetZach/mochimux/internal/notify"
 	"github.com/IMetZach/mochimux/internal/paths"
 	"github.com/IMetZach/mochimux/internal/protocol"
 	"github.com/IMetZach/mochimux/internal/ptyx"
@@ -56,6 +57,9 @@ type Config struct {
 	Options    session.Options
 	Render     config.Render
 	File       *config.File
+	// Now, if set, is the clock used for notification playback. Tests
+	// inject a fake clock; production leaves it nil and uses time.Now.
+	Now func() time.Time
 }
 
 // Server is the multiplexer process state.
@@ -81,6 +85,12 @@ type Server struct {
 
 	wg     sync.WaitGroup
 	stopCh chan struct{}
+
+	notifyPath    string
+	notifyLn      transport.Listener
+	notes         *notify.Queue
+	play          notify.Playback
+	manualPlaying bool
 }
 
 type paneOwner struct {
@@ -142,6 +152,10 @@ func Run(cfg Config) error {
 	if err := prepareSocket(cfg.SocketPath, logger); err != nil {
 		return err
 	}
+	notifyPath := paths.NotifyPath(cfg.SocketPath)
+	if err := prepareSocket(notifyPath, logger); err != nil {
+		return err
+	}
 
 	loaded := cfg.File
 	if loaded == nil {
@@ -172,26 +186,36 @@ func Run(cfg Config) error {
 	}
 
 	s := &Server{
-		cfg:      cfg,
-		tr:       transport.Unix{},
-		log:      logger,
-		opts:     opts,
-		render:   rnd,
-		comp:     comp,
-		conf:     loaded,
-		sessions: make(map[string]*liveSession),
-		panes:    make(map[session.PaneID]*session.Pane),
-		owner:    make(map[session.PaneID]paneOwner),
-		stopCh:   make(chan struct{}),
+		cfg:        cfg,
+		tr:         transport.Unix{},
+		log:        logger,
+		opts:       opts,
+		render:     rnd,
+		comp:       comp,
+		conf:       loaded,
+		sessions:   make(map[string]*liveSession),
+		panes:      make(map[session.PaneID]*session.Pane),
+		owner:      make(map[session.PaneID]paneOwner),
+		stopCh:     make(chan struct{}),
+		notifyPath: notifyPath,
+		notes:      notify.NewQueue(loaded.NotifyMaxQueue),
 	}
+	nln, err := s.tr.Listen(notifyPath)
+	if err != nil {
+		comp.Close()
+		return err
+	}
+	s.notifyLn = nln
 	ln, err := s.tr.Listen(cfg.SocketPath)
 	if err != nil {
+		_ = nln.Close()
 		comp.Close()
 		return err
 	}
 	s.ln = ln
 	if err := writePID(cfg.SocketPath); err != nil {
 		_ = ln.Close()
+		_ = nln.Close()
 		comp.Close()
 		return err
 	}
@@ -199,8 +223,11 @@ func Run(cfg Config) error {
 	defer comp.Close()
 
 	go s.clockLoop()
+	go s.notifyLoop()
+	go s.notifyTickLoop()
 
 	s.log.Printf("listening on %s", cfg.SocketPath)
+	s.log.Printf("notify socket %s", notifyPath)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -257,11 +284,15 @@ func (s *Server) Shutdown() {
 	}
 	s.sessions = make(map[string]*liveSession)
 	ln := s.ln
+	nln := s.notifyLn
 	s.mu.Unlock()
 
 	close(s.stopCh)
 	if ln != nil {
 		_ = ln.Close()
+	}
+	if nln != nil {
+		_ = nln.Close()
 	}
 	for _, sess := range sessions {
 		s.closeSession(sess, "server shutting down")
@@ -271,6 +302,9 @@ func (s *Server) Shutdown() {
 func (s *Server) cleanup() {
 	_ = os.Remove(s.cfg.SocketPath)
 	_ = os.Remove(paths.PIDPath(s.cfg.SocketPath))
+	if s.notifyPath != "" {
+		_ = os.Remove(s.notifyPath)
+	}
 }
 
 func (s *Server) handle(conn transport.Conn) {
@@ -692,14 +726,22 @@ func (s *Server) paintLocked(sess *liveSession) (render.Grid, string, error) {
 	if rows < 1 {
 		rows = 24
 	}
+	now := s.now()
+	count := 0
+	if s.notes != nil {
+		count = s.notes.Len()
+	}
+	notifyText, notifyWidth := s.notifyPaintLocked(sess, now)
 	req := render.Request{
 		Cols:        cols,
 		Rows:        rows,
 		ContentRows: sess.Rows,
 		Cfg:         s.render,
-		Now:         time.Now(),
+		Now:         now,
+		NotifyText:  notifyText,
+		NotifyWidth: notifyWidth,
 		Status: status.Context{
-			NotificationCount: 0,
+			NotificationCount: count,
 			SessionName:       sess.Name,
 		},
 	}
@@ -736,7 +778,7 @@ func (s *Server) paintLocked(sess *liveSession) (render.Grid, string, error) {
 	grid, err := s.comp.Paint(req)
 	text := status.Expand(s.render.StatusFormat, status.Context{
 		Time:              req.Now,
-		NotificationCount: 0,
+		NotificationCount: count,
 		SessionName:       req.Status.SessionName,
 		WindowIndex:       req.Status.WindowIndex,
 		WindowName:        req.Status.WindowName,
@@ -756,7 +798,8 @@ func (s *Server) clientGridLocked(sess *liveSession, cl *peer, sessionGrid rende
 	if cc == sessionGrid.Cols && rr == sessionGrid.Rows {
 		return sessionGrid
 	}
-	return render.Letterbox(sessionGrid, cc, rr, statusText, s.render.StatusAlign)
+	notifyText, notifyWidth := s.notifyPaintLocked(sess, s.now())
+	return render.LetterboxRegion(sessionGrid, cc, rr, statusText, s.render.StatusAlign, notifyText, notifyWidth)
 }
 
 func (s *Server) sendFrame(sess *liveSession, cl *peer, full bool) {
@@ -835,6 +878,10 @@ func (s *Server) applyClientOverlayLocked(cl *peer, grid render.Grid) render.Gri
 		now := time.Now().Format("15:04:05")
 		lines := []string{"", "  " + now, "", "  clock-mode  (any key dismisses)"}
 		return render.OverlayLines(grid, lines)
+	case overlayNotifications:
+		text := s.formatNotificationsLocked()
+		lines := append([]string{"notifications (any key dismisses)"}, strings.Split(text, "\n")...)
+		return render.OverlayLines(grid, lines)
 	default:
 		return grid
 	}
@@ -869,7 +916,7 @@ func (s *Server) spawnPane(cols, rows int) (*session.Pane, error) {
 	if shell == "" {
 		shell = ptyx.DefaultShell()
 	}
-	popts := ptyx.Options{Command: shell, Cols: uint16(cols), Rows: uint16(rows)}
+	popts := ptyx.Options{Command: shell, Cols: uint16(cols), Rows: uint16(rows), Env: s.paneEnv()}
 	title := ptyx.CommandName(shell)
 	if s.opts.DefaultCommand != "" {
 		popts.Args = []string{"-c", s.opts.DefaultCommand}

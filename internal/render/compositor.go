@@ -51,6 +51,11 @@ type Request struct {
 	Cfg         config.Render
 	Status      status.Context
 	Now         time.Time
+	// NotifyText is the visible notification string. Empty leaves the
+	// region idle. NotifyWidth is the region width in cells on the status
+	// row; the plane never covers pane content.
+	NotifyText  string
+	NotifyWidth int
 }
 
 // Grid is a painted cell grid.
@@ -338,10 +343,26 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 	}
 	if c.notify != nil {
 		c.notify.Clear()
-		c.notify.Move(0, rows-1)
-		nw, _ := c.notify.Size()
-		if nw != cols {
-			c.notify.Resize(cols, 1)
+		nw := req.NotifyWidth
+		if nw < 1 || req.NotifyText == "" {
+			c.notify.Move(0, rows-1)
+			pw, _ := c.notify.Size()
+			if pw != cols {
+				c.notify.Resize(cols, 1)
+			}
+		} else {
+			if nw > cols {
+				nw = cols
+			}
+			c.notify.Move(0, rows-1)
+			pw, ph := c.notify.Size()
+			if pw != nw || ph != 1 {
+				c.notify.Resize(nw, 1)
+			}
+			for x := 0; x < nw; x++ {
+				c.notify.SetCell(x, 0, ' ', daifuku.Style{})
+			}
+			c.notify.SetString(0, 0, req.NotifyText, daifuku.Style{})
 		}
 	}
 
@@ -479,6 +500,13 @@ func (c *Compositor) blitPlane(p *daifuku.Plane, ox, oy int, g *Grid) {
 // with a dotted blank. The status line is redrawn on the client's bottom
 // row, right-aligned to the client width, so the clock stays in the corner.
 func Letterbox(session Grid, clientCols, clientRows int, statusText, align string) Grid {
+	return LetterboxRegion(session, clientCols, clientRows, statusText, align, "", 0)
+}
+
+// LetterboxRegion is Letterbox plus the notification region on the left of
+// the client's bottom row. notifyWidth is the session region width so every
+// client sees the same slice of text.
+func LetterboxRegion(session Grid, clientCols, clientRows int, statusText, align, notifyText string, notifyWidth int) Grid {
 	if clientCols < 1 {
 		clientCols = 1
 	}
@@ -516,6 +544,17 @@ func Letterbox(session Grid, clientCols, clientRows int, statusText, align strin
 			w = 1
 		}
 		out.Cells[y*clientCols+x] = protocol.Cell{Rune: r, Text: string(r), Width: w}
+	}
+	if notifyText != "" && notifyWidth > 0 {
+		nw := notifyWidth
+		if nw > clientCols {
+			nw = clientCols
+		}
+		blank := protocol.Cell{Rune: ' ', Text: " ", Width: 1}
+		for x := 0; x < nw; x++ {
+			out.Cells[y*clientCols+x] = blank
+		}
+		PutText(&out, 0, y, notifyText)
 	}
 	out.CursorX, out.CursorY, out.CursorOn = session.CursorX, session.CursorY, session.CursorOn
 	if out.CursorX >= clientCols {

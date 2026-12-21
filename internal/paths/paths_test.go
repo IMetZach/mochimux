@@ -46,6 +46,22 @@ func TestSocketPathOverrideAndDefault(t *testing.T) {
 	}
 }
 
+func TestNotifyPathSitsBesideClientSocket(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+	sock, err := SocketPath("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := NotifyPath(sock)
+	want := filepath.Join(RuntimeDir(), NotifyFileName)
+	if got != want {
+		t.Fatalf("NotifyPath = %q, want %q", got, want)
+	}
+	if NotifyPath("/tmp/custom.sock") != "/tmp/notify" {
+		t.Fatalf("override notify = %q", NotifyPath("/tmp/custom.sock"))
+	}
+}
+
 func TestEnsureRuntimeDirMode(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", dir)
