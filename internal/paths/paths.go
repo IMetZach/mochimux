@@ -72,6 +72,15 @@ func EnsureSocketDir(socketPath string) error {
 	return nil
 }
 
+// NotifyFileName is the notify socket basename next to the client socket.
+const NotifyFileName = "notify"
+
+// NotifyPath is the Unix notify socket alongside socketPath. The default
+// client socket $runtime/default yields $runtime/notify.
+func NotifyPath(socketPath string) string {
+	return filepath.Join(filepath.Dir(socketPath), NotifyFileName)
+}
+
 // PIDPath is the pid file next to the socket.
 func PIDPath(socketPath string) string {
 	return socketPath + ".pid"

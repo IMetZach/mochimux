@@ -2,9 +2,11 @@
 
 A client/server terminal multiplexer written in Go, built on the Daifuku TUI library. Classic tmux/screen-style sessions, panes, and detachable clients, with a configurable notification region.
 
-## Phase 04
+## Phase 05
 
-This tree implements Phase 04 on top of Phases 01–03. On first run MochiMux writes a TOML config that lists every command. The prefix is **C-a**. Default bindings match `config.example.toml`. The server owns prefix state per client. `C-a :` opens a status-line command prompt; `C-a ?` lists keys; `source-file` reloads a TOML file without restarting.
+This tree implements Phase 05 on top of Phases 01–04. On first run MochiMux writes a TOML config that lists every command. The prefix is **C-a**. Default bindings match `config.example.toml`. The server owns prefix state per client. `C-a :` opens a status-line command prompt; `C-a ?` lists keys; `source-file` reloads a TOML file without restarting.
+
+Notifications use a server-side queue and a Unix socket next to the client socket (`notify`, mode `0600`). Every pane is spawned with `MOCHIMUX_NOTIFY_SOCKET` pointing at that path. Write one JSON object `{"title":"Build","body":"ok"}` or a plain-text line to the socket. Default playback is `manual`: arrivals bump `#{notification_count}` until `play-notifications`. `mode = "auto"` plays as messages arrive. The region sits on the left of the status row at 25% / 30% / 50% of session width. There are no pop-ups. `play-notifications`, `clear-notifications`, and `list-notifications` stay unbound in the example config.
 
 Config search order: `-f`, `$MOCHIMUX_CONFIG`, `$XDG_CONFIG_HOME/mochimux/config.toml`, `$HOME/.config/mochimux/config.toml`.
 
@@ -24,6 +26,7 @@ go build -o mochimux ./cmd/mochimux
 ./mochimux new-window
 ./mochimux list-keys        # print the current prefix table
 ./mochimux list-layout      # debug: print the layout tree and rectangles
+./mochimux notify -title Build ok
 ./mochimux kill-server      # stop the server
 ```
 

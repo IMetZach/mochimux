@@ -2,6 +2,8 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/IMetZach/mochimux/internal/client"
 	"github.com/IMetZach/mochimux/internal/config"
+	"github.com/IMetZach/mochimux/internal/notify"
 	"github.com/IMetZach/mochimux/internal/paths"
 	"github.com/IMetZach/mochimux/internal/protocol"
 	"github.com/IMetZach/mochimux/internal/server"
@@ -71,6 +74,8 @@ func MainIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return cmdKillServer(socket, stdout, stderr)
 	case "server":
 		return cmdServer(socket, opts.config, rest, stderr)
+	case "notify":
+		return cmdNotify(socket, rest, stdin, stdout, stderr)
 	case "version":
 		fmt.Fprintf(stdout, "mochimux %s\n", version.Version)
 		return ExitOK
@@ -365,6 +370,76 @@ func cmdKillServer(socket string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
+func cmdNotify(socket string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	_ = stdout
+	title := ""
+	var bodyParts []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-title", "--title":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "mochimux: notify -title requires a value")
+				return ExitUsage
+			}
+			i++
+			title = args[i]
+		default:
+			if strings.HasPrefix(args[i], "-") {
+				fmt.Fprintf(stderr, "mochimux: unexpected argument %q\n", args[i])
+				return ExitUsage
+			}
+			bodyParts = append(bodyParts, args[i])
+		}
+	}
+	body := strings.Join(bodyParts, " ")
+	if body == "" && title == "" {
+		data, err := io.ReadAll(io.LimitReader(stdin, notify.MaxPayload+1))
+		if err != nil {
+			fmt.Fprintf(stderr, "mochimux: %v\n", err)
+			return ExitError
+		}
+		if len(data) > notify.MaxPayload {
+			fmt.Fprintln(stderr, "mochimux: notification payload exceeds 8 KiB")
+			return ExitError
+		}
+		return writeNotify(socket, data, stderr)
+	}
+	var payload []byte
+	if title != "" {
+		enc, err := json.Marshal(struct {
+			Title string `json:"title"`
+			Body  string `json:"body"`
+		}{Title: title, Body: body})
+		if err != nil {
+			fmt.Fprintf(stderr, "mochimux: %v\n", err)
+			return ExitError
+		}
+		payload = enc
+	} else {
+		payload = []byte(body)
+	}
+	return writeNotify(socket, payload, stderr)
+}
+
+func writeNotify(socket string, payload []byte, stderr io.Writer) int {
+	if len(bytes.TrimSpace(payload)) == 0 {
+		fmt.Fprintln(stderr, "mochimux: empty notification")
+		return ExitError
+	}
+	path := paths.NotifyPath(socket)
+	conn, err := transport.Unix{}.Dial(path)
+	if err != nil {
+		fmt.Fprintf(stderr, "mochimux: notify socket: %v\n", err)
+		return ExitError
+	}
+	defer conn.Close()
+	if _, err := conn.Write(payload); err != nil {
+		fmt.Fprintf(stderr, "mochimux: %v\n", err)
+		return ExitError
+	}
+	return ExitOK
+}
+
 func cmdServer(socket, configPath string, args []string, stderr io.Writer) int {
 	foreground := false
 	for _, a := range args {
@@ -397,6 +472,7 @@ Usage:
   mochimux new-session [-d] [-s name]  create a session
   mochimux ls | list-sessions          list sessions
   mochimux kill-server                 stop the server
+  mochimux notify [-title T] [text]    write one notification to the notify socket
   mochimux <command> [flags]           run a multiplexer command on the server
                                        (split-window, new-window, select-pane, …)
   mochimux version | -V                print version

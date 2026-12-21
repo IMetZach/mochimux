@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/IMetZach/mochimux/internal/client"
+	"github.com/IMetZach/mochimux/internal/config"
 	"github.com/IMetZach/mochimux/internal/paths"
 	"github.com/IMetZach/mochimux/internal/protocol"
 	"github.com/IMetZach/mochimux/internal/transport"
@@ -28,6 +29,11 @@ func skipWithoutPTY(t *testing.T) {
 
 func startTestServer(t *testing.T) (socket string, stop func()) {
 	t.Helper()
+	return startTestServerCfg(t, nil, nil)
+}
+
+func startTestServerCfg(t *testing.T, file *config.File, now func() time.Time) (socket string, stop func()) {
+	t.Helper()
 	skipWithoutPTY(t)
 
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
@@ -42,7 +48,7 @@ func startTestServer(t *testing.T) (socket string, stop func()) {
 	logger := log.New(io.Discard, "", 0)
 	errc := make(chan error, 1)
 	go func() {
-		errc <- Run(Config{SocketPath: socket, Foreground: true, Logger: logger, Shell: "/bin/sh"})
+		errc <- Run(Config{SocketPath: socket, Foreground: true, Logger: logger, Shell: "/bin/sh", File: file, Now: now})
 	}()
 	if err := WaitReady(socket, 3*time.Second); err != nil {
 		t.Fatalf("server ready: %v", err)

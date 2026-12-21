@@ -118,8 +118,12 @@ func (s *Server) dispatch(cl *peer, cmd protocol.Command) dispatchOut {
 		return s.cmdClockMode(cl, cmd.Args)
 	case "copy-mode", "paste-buffer", "list-buffers":
 		return fail(fmt.Sprintf("%s is not implemented yet", cmd.Name))
-	case "play-notifications", "clear-notifications", "list-notifications":
-		return fail(fmt.Sprintf("%s is not implemented yet", cmd.Name))
+	case "play-notifications":
+		return s.cmdPlayNotifications(cl, cmd.Args)
+	case "clear-notifications":
+		return s.cmdClearNotifications(cl, cmd.Args)
+	case "list-notifications":
+		return s.cmdListNotifications(cl, cmd.Args)
 	default:
 		return fail(fmt.Sprintf("unknown command %q", cmd.Name))
 	}

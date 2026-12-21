@@ -18,6 +18,7 @@ const (
 	overlayListKeys
 	overlayMessages
 	overlayClock
+	overlayNotifications
 )
 
 func (s *Server) initClientInput(cl *peer) {
@@ -170,7 +171,7 @@ func (s *Server) handleDecodedKey(sess *liveSession, cl *peer, k keys.Key) error
 	}
 
 	switch overlay {
-	case overlayListKeys, overlayMessages, overlayClock:
+	case overlayListKeys, overlayMessages, overlayClock, overlayNotifications:
 		s.mu.Lock()
 		cl.overlay = overlayNone
 		s.mu.Unlock()
@@ -350,6 +351,15 @@ func (s *Server) applyConfig(f *config.File) {
 	s.opts.AutomaticRename = f.AutomaticRename
 	s.opts.RemainOnExit = f.RemainOnExit
 	s.opts.PaneBorder = f.PaneBorder
+	if s.notes != nil {
+		s.notes.SetMax(f.NotifyMaxQueue)
+		if s.play.Active && !s.notes.Contains(s.play.ID) {
+			s.play.Stop()
+			if f.NotifyMode == "auto" {
+				s.startPlaybackLocked(s.now())
+			}
+		}
+	}
 	sessions := make([]*liveSession, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		s.relayoutLocked(sess)
