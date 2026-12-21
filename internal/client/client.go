@@ -204,6 +204,11 @@ func Attach(cfg Config) error {
 					errCh <- err
 					return
 				}
+			case protocol.Layout:
+				// Phase 02: the server owns geometry and has already resized
+				// ptys. The thin client stores nothing visible until Phase 03.
+			case protocol.SessionList:
+				// Control-mode listing; attach ignores it.
 			case protocol.Detach:
 				errCh <- nil
 				return
@@ -279,9 +284,12 @@ func Control(tr transport.Transport, endpoint string, cmd protocol.Command) (pro
 	if err != nil {
 		return protocol.CommandResult{}, err
 	}
-	res, ok := msg.(protocol.CommandResult)
-	if !ok {
+	switch m := msg.(type) {
+	case protocol.CommandResult:
+		return m, nil
+	case protocol.SessionList:
+		return protocol.CommandResult{OK: true, Text: protocol.FormatSessionList(m)}, nil
+	default:
 		return protocol.CommandResult{}, fmt.Errorf("unexpected command reply %T", msg)
 	}
-	return res, nil
 }

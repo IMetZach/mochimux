@@ -1,6 +1,20 @@
 // Package server accepts clients, owns sessions and ptys, and stays alive
-// across client detach until it is explicitly asked to exit or the last
-// session ends.
+// across client detach until kill-server or the last session ends.
+//
+// Last-session policy (Phase 02): when the last session is destroyed the
+// server exits, matching Phase 01. tmux stays up with zero sessions; either
+// choice is allowed. kill-server always works.
+//
+// Window indices are stable: killing a window does not renumber the others.
+//
+// Shared view: every client attached to a session sees the same current
+// window, active pane, and layout. Input from any attached client goes to
+// that active pane. There is no per-client active pane in v1.
+//
+// Size: the session content size is the minimum width and height among
+// attached clients after reserving one status row. A larger client will
+// letterbox at the top-left in Phase 03. Zero attached clients keep the
+// last size; ptys are never shrunk to 0×0.
 package server
 
 import (
@@ -19,13 +33,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/IMetZach/mochimux/internal/layout"
 	"github.com/IMetZach/mochimux/internal/paths"
 	"github.com/IMetZach/mochimux/internal/protocol"
 	"github.com/IMetZach/mochimux/internal/ptyx"
+	"github.com/IMetZach/mochimux/internal/session"
 	"github.com/IMetZach/mochimux/internal/transport"
 )
-
-const replayLimit = 64 << 10
 
 // Config controls a server process.
 type Config struct {
@@ -33,18 +47,22 @@ type Config struct {
 	Foreground bool
 	Logger     *log.Logger
 	Shell      string
+	Options    session.Options
 }
 
-// Server is the multiplexer process state. Sessions are stored in a map so
-// later phases can add windows and panes without replacing the process model.
+// Server is the multiplexer process state.
 type Server struct {
-	cfg Config
-	tr  transport.Transport
-	ln  transport.Listener
-	log *log.Logger
+	cfg  Config
+	tr   transport.Transport
+	ln   transport.Listener
+	log  *log.Logger
+	opts session.Options
 
 	mu       sync.Mutex
-	sessions map[string]*session
+	sessions map[string]*liveSession
+	panes    map[session.PaneID]*session.Pane
+	owner    map[session.PaneID]paneOwner
+	alloc    session.Allocator
 	lastUsed string
 	nextID   int
 	closing  bool
@@ -53,20 +71,29 @@ type Server struct {
 	stopCh chan struct{}
 }
 
-type session struct {
-	id   string
-	name string
-	pty  *ptyx.Session
+type paneOwner struct {
+	session string
+	window  int
+}
 
-	mu      sync.Mutex
-	clients map[*peer]struct{}
-	replay  []byte
+type liveSession struct {
+	*session.Session
+	clients map[*peer]clientSize
 	closed  bool
 }
 
+type clientSize struct {
+	cols uint16
+	rows uint16
+}
+
 type peer struct {
-	conn transport.Conn
-	wmu  sync.Mutex
+	conn     transport.Conn
+	wmu      sync.Mutex
+	attached bool
+	sess     string
+	cols     uint16
+	rows     uint16
 }
 
 func (c *peer) write(msg protocol.Message) error {
@@ -95,11 +122,19 @@ func Run(cfg Config) error {
 		return err
 	}
 
+	opts := cfg.Options
+	if opts == (session.Options{}) {
+		opts = session.DefaultOptions()
+	}
+
 	s := &Server{
 		cfg:      cfg,
 		tr:       transport.Unix{},
 		log:      logger,
-		sessions: make(map[string]*session),
+		opts:     opts,
+		sessions: make(map[string]*liveSession),
+		panes:    make(map[session.PaneID]*session.Pane),
+		owner:    make(map[session.PaneID]paneOwner),
 		stopCh:   make(chan struct{}),
 	}
 	ln, err := s.tr.Listen(cfg.SocketPath)
@@ -164,11 +199,11 @@ func (s *Server) Shutdown() {
 		return
 	}
 	s.closing = true
-	sessions := make([]*session, 0, len(s.sessions))
+	sessions := make([]*liveSession, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		sessions = append(sessions, sess)
 	}
-	s.sessions = make(map[string]*session)
+	s.sessions = make(map[string]*liveSession)
 	ln := s.ln
 	s.mu.Unlock()
 
@@ -222,7 +257,7 @@ func (s *Server) handle(conn transport.Conn) {
 			_ = cl.write(protocol.HelloReject{Reason: err.Error()})
 			return
 		}
-		if err := cl.write(protocol.HelloOK{Version: protocol.Version, Session: sess.name, SessionID: sess.id}); err != nil {
+		if err := cl.write(protocol.HelloOK{Version: protocol.Version, Session: sess.Name, SessionID: sess.Name}); err != nil {
 			return
 		}
 		s.attach(cl, sess, hello)
@@ -237,7 +272,7 @@ func (s *Server) currentName() string {
 	return s.lastUsed
 }
 
-func (s *Server) sessionForAttach(name string) (*session, error) {
+func (s *Server) sessionForAttach(name string) (*liveSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if name == "" {
@@ -265,33 +300,52 @@ func (s *Server) serveControl(cl *peer) {
 			_ = cl.write(protocol.Error{Message: "expected command"})
 			return
 		}
-		result, shutdown := s.dispatch(cmd, nil)
-		_ = cl.write(result)
-		if shutdown {
+		out := s.dispatch(cl, cmd)
+		if out.list != nil {
+			_ = cl.write(*out.list)
+		} else {
+			_ = cl.write(out.result)
+		}
+		if out.shutdown {
 			s.Shutdown()
 			return
 		}
 	}
 }
 
-func (s *Server) attach(cl *peer, sess *session, hello protocol.Hello) {
-	if hello.Cols > 0 && hello.Rows > 0 {
-		_ = sess.pty.Resize(hello.Cols, hello.Rows)
+func (s *Server) attach(cl *peer, sess *liveSession, hello protocol.Hello) {
+	cols, rows := hello.Cols, hello.Rows
+	if cols == 0 {
+		cols = 80
 	}
-	sess.mu.Lock()
+	if rows == 0 {
+		rows = 24
+	}
+	cl.cols, cl.rows = cols, rows
+	cl.attached = true
+	cl.sess = sess.Name
+
+	s.mu.Lock()
 	if sess.closed {
-		sess.mu.Unlock()
+		s.mu.Unlock()
 		_ = cl.write(protocol.Exit{Reason: "session ended"})
 		return
 	}
-	sess.clients[cl] = struct{}{}
-	replay := append([]byte(nil), sess.replay...)
-	sess.mu.Unlock()
+	sess.clients[cl] = clientSize{cols: cols, rows: rows}
+	s.recomputeSizeLocked(sess)
+	s.relayoutLocked(sess)
+	layoutMsg := s.layoutMessageLocked(sess)
+	replay := s.activeReplayLocked(sess)
+	s.mu.Unlock()
 
 	defer s.detachClient(sess, cl)
 
+	if err := cl.write(layoutMsg); err != nil {
+		return
+	}
 	if len(replay) > 0 {
-		if err := cl.write(protocol.Output{Data: replay}); err != nil {
+		paneID := layoutMsg.ActivePane
+		if err := cl.write(protocol.Output{Data: replay, Pane: paneID}); err != nil {
 			return
 		}
 	}
@@ -303,19 +357,23 @@ func (s *Server) attach(cl *peer, sess *session, hello protocol.Hello) {
 		}
 		switch m := msg.(type) {
 		case protocol.Input:
-			if _, err := sess.pty.Write(m.Data); err != nil {
+			if err := s.writeActive(sess, m.Data); err != nil {
 				return
 			}
 		case protocol.Resize:
-			_ = sess.pty.Resize(m.Cols, m.Rows)
+			s.resizeClient(sess, cl, m.Cols, m.Rows)
 		case protocol.Command:
-			result, shutdown := s.dispatch(m, sess)
-			_ = cl.write(result)
-			if m.Name == "detach-client" && result.OK {
+			out := s.dispatch(cl, m)
+			if out.list != nil {
+				_ = cl.write(*out.list)
+			} else {
+				_ = cl.write(out.result)
+			}
+			if m.Name == "detach-client" && out.result.OK {
 				_ = cl.write(protocol.Detach{Reason: "client request"})
 				return
 			}
-			if shutdown {
+			if out.shutdown {
 				s.Shutdown()
 				return
 			}
@@ -326,84 +384,349 @@ func (s *Server) attach(cl *peer, sess *session, hello protocol.Hello) {
 	}
 }
 
-func (s *Server) detachClient(sess *session, cl *peer) {
-	sess.mu.Lock()
-	delete(sess.clients, cl)
-	sess.mu.Unlock()
-}
-
-func (s *Server) dispatch(cmd protocol.Command, attached *session) (protocol.CommandResult, bool) {
-	switch cmd.Name {
-	case "detach-client":
-		if attached == nil {
-			return protocol.CommandResult{OK: false, Error: "not attached"}, false
-		}
-		return protocol.CommandResult{OK: true}, false
-	case "list-sessions":
-		return protocol.CommandResult{OK: true, Text: s.listSessions()}, false
-	case "kill-server":
-		return protocol.CommandResult{OK: true, Text: "server shutting down"}, true
-	case "new-session":
-		name := ""
-		if len(cmd.Args) > 0 {
-			name = cmd.Args[0]
-		}
-		sess, err := s.createSession(name)
-		if err != nil {
-			return protocol.CommandResult{OK: false, Error: err.Error()}, false
-		}
-		return protocol.CommandResult{OK: true, Text: sess.name}, false
-	case "has-session":
-		s.mu.Lock()
-		n := len(s.sessions)
-		s.mu.Unlock()
-		if n == 0 {
-			return protocol.CommandResult{OK: false, Error: "no sessions"}, false
-		}
-		return protocol.CommandResult{OK: true, Text: s.currentName()}, false
-	default:
-		return protocol.CommandResult{OK: false, Error: fmt.Sprintf("unknown command %q", cmd.Name)}, false
-	}
-}
-
-func (s *Server) listSessions() string {
+func (s *Server) writeActive(sess *liveSession, data []byte) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.sessions) == 0 {
-		return ""
-	}
-	// Stable numeric order when names are integers; otherwise map order is fine
-	// for Phase 01's small set. Sort by insertion id via nextID names.
-	names := make([]string, 0, len(s.sessions))
-	for i := 0; i < s.nextID; i++ {
-		name := strconv.Itoa(i)
-		if _, ok := s.sessions[name]; ok {
-			names = append(names, name)
+	win := sess.CurrentWindow()
+	var pty *ptyx.Session
+	if win != nil {
+		if p := s.panes[win.Active]; p != nil && !p.Dead {
+			pty = p.PTY
 		}
 	}
-	for name := range s.sessions {
-		found := false
-		for _, n := range names {
-			if n == name {
-				found = true
-				break
+	s.mu.Unlock()
+	if pty == nil {
+		return nil
+	}
+	_, err := pty.Write(data)
+	return err
+}
+
+func (s *Server) resizeClient(sess *liveSession, cl *peer, cols, rows uint16) {
+	if cols == 0 || rows == 0 {
+		return
+	}
+	s.mu.Lock()
+	if sess.closed {
+		s.mu.Unlock()
+		return
+	}
+	cl.cols, cl.rows = cols, rows
+	if _, ok := sess.clients[cl]; ok {
+		sess.clients[cl] = clientSize{cols: cols, rows: rows}
+	}
+	s.recomputeSizeLocked(sess)
+	s.relayoutLocked(sess)
+	s.mu.Unlock()
+	s.broadcastLayout(sess)
+}
+
+func (s *Server) detachClient(sess *liveSession, cl *peer) {
+	s.mu.Lock()
+	delete(sess.clients, cl)
+	if !sess.closed {
+		s.recomputeSizeLocked(sess)
+		s.relayoutLocked(sess)
+	}
+	closed := sess.closed
+	s.mu.Unlock()
+	if !closed {
+		s.broadcastLayout(sess)
+	}
+}
+
+func (s *Server) recomputeSizeLocked(sess *liveSession) {
+	if len(sess.clients) == 0 {
+		return
+	}
+	minC, minR := 0, 0
+	for _, sz := range sess.clients {
+		c, r := int(sz.cols), int(sz.rows)
+		if c <= 0 {
+			c = 80
+		}
+		if r <= 0 {
+			r = 24
+		}
+		if minC == 0 || c < minC {
+			minC = c
+		}
+		if minR == 0 || r < minR {
+			minR = r
+		}
+	}
+	sess.ClientCols, sess.ClientRows = minC, minR
+	sess.Cols, sess.Rows = layout.ContentSize(minC, minR)
+}
+
+func (s *Server) relayoutLocked(sess *liveSession) {
+	win := sess.CurrentWindow()
+	if win == nil || win.Layout == nil {
+		return
+	}
+	opt := session.LayoutOptions(s.opts)
+	var g layout.Geom
+	var err error
+	if win.Zoomed {
+		g = layout.ZoomGeom(uint32(win.Active), sess.Cols, sess.Rows)
+	} else {
+		g, err = layout.Compute(win.Layout, sess.Cols, sess.Rows, opt)
+		if err != nil {
+			s.log.Printf("layout %s:%d: %v", sess.Name, win.Index, err)
+			return
+		}
+	}
+	for id, r := range g.Leaves {
+		p := s.panes[session.PaneID(id)]
+		if p == nil {
+			continue
+		}
+		p.Cols, p.Rows = r.W, r.H
+		if p.PTY != nil && r.W > 0 && r.H > 0 {
+			_ = p.PTY.Resize(uint16(r.W), uint16(r.H))
+		}
+	}
+	s.autoRenameLocked(win)
+}
+
+func (s *Server) autoRenameLocked(win *session.Window) {
+	if win == nil || win.ManualName || !s.opts.AutomaticRename {
+		return
+	}
+	p := s.panes[win.Active]
+	if p == nil {
+		return
+	}
+	name := p.Title
+	if name == "" && p.PTY != nil {
+		name = p.PTY.ForegroundCommand()
+	}
+	if name == "" {
+		name = win.Name
+	}
+	if name != "" {
+		win.Name = name
+	}
+}
+
+func (s *Server) layoutMessageLocked(sess *liveSession) protocol.Layout {
+	win := sess.CurrentWindow()
+	msg := protocol.Layout{
+		Session:    sess.Name,
+		ClientCols: sess.ClientCols,
+		ClientRows: sess.ClientRows,
+		Cols:       sess.Cols,
+		Rows:       sess.Rows,
+	}
+	if win == nil {
+		return msg
+	}
+	msg.WindowIndex = win.Index
+	msg.WindowName = win.Name
+	msg.ActivePane = session.FormatPaneID(win.Active)
+	msg.Zoomed = win.Zoomed
+	opt := session.LayoutOptions(s.opts)
+	var g layout.Geom
+	if win.Zoomed {
+		g = layout.ZoomGeom(uint32(win.Active), sess.Cols, sess.Rows)
+	} else if win.Layout != nil {
+		g, _ = layout.Compute(win.Layout, sess.Cols, sess.Rows, opt)
+	}
+	for _, id := range layout.Leaves(win.Layout) {
+		r := g.Leaves[id]
+		p := s.panes[session.PaneID(id)]
+		lp := protocol.LayoutPane{
+			ID:     session.FormatPaneID(session.PaneID(id)),
+			X:      r.X,
+			Y:      r.Y,
+			W:      r.W,
+			H:      r.H,
+			Active: session.PaneID(id) == win.Active,
+		}
+		if win.Zoomed && session.PaneID(id) != win.Active {
+			if p != nil {
+				lp.W, lp.H = p.Cols, p.Rows
 			}
 		}
-		if !found {
-			names = append(names, name)
+		if p != nil {
+			lp.Title = p.Title
+			lp.Dead = p.Dead
 		}
+		msg.Panes = append(msg.Panes, lp)
 	}
-	var b strings.Builder
-	for i, name := range names {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		fmt.Fprintf(&b, "%s: 1 panes", name)
-	}
-	return b.String()
+	return msg
 }
 
-func (s *Server) createSession(name string) (*session, error) {
+func (s *Server) activeReplayLocked(sess *liveSession) []byte {
+	win := sess.CurrentWindow()
+	if win == nil {
+		return nil
+	}
+	p := s.panes[win.Active]
+	if p == nil {
+		return nil
+	}
+	return p.Replay()
+}
+
+func (s *Server) broadcastLayout(sess *liveSession) {
+	s.mu.Lock()
+	if sess.closed {
+		s.mu.Unlock()
+		return
+	}
+	msg := s.layoutMessageLocked(sess)
+	clients := clientList(sess)
+	s.mu.Unlock()
+	for _, cl := range clients {
+		_ = cl.write(msg)
+	}
+}
+
+func (s *Server) broadcastOutput(sess *liveSession, pane session.PaneID, chunk []byte) {
+	s.mu.Lock()
+	if sess.closed {
+		s.mu.Unlock()
+		return
+	}
+	win := sess.CurrentWindow()
+	if win == nil || win.Active != pane {
+		s.mu.Unlock()
+		return
+	}
+	clients := clientList(sess)
+	s.mu.Unlock()
+	msg := protocol.Output{Data: chunk, Pane: session.FormatPaneID(pane)}
+	for _, cl := range clients {
+		_ = cl.write(msg)
+	}
+}
+
+func (s *Server) broadcastReplay(sess *liveSession) {
+	s.mu.Lock()
+	if sess.closed {
+		s.mu.Unlock()
+		return
+	}
+	replay := s.activeReplayLocked(sess)
+	win := sess.CurrentWindow()
+	pane := ""
+	if win != nil {
+		pane = session.FormatPaneID(win.Active)
+	}
+	clients := clientList(sess)
+	s.mu.Unlock()
+	if len(replay) == 0 {
+		return
+	}
+	msg := protocol.Output{Data: replay, Pane: pane}
+	for _, cl := range clients {
+		_ = cl.write(msg)
+	}
+}
+
+func clientList(sess *liveSession) []*peer {
+	clients := make([]*peer, 0, len(sess.clients))
+	for cl := range sess.clients {
+		clients = append(clients, cl)
+	}
+	return clients
+}
+
+func (s *Server) spawnPane(cols, rows int) (*session.Pane, error) {
+	shell := s.opts.DefaultShell
+	if shell == "" {
+		shell = s.cfg.Shell
+	}
+	if shell == "" {
+		shell = ptyx.DefaultShell()
+	}
+	popts := ptyx.Options{Command: shell, Cols: uint16(cols), Rows: uint16(rows)}
+	title := ptyx.CommandName(shell)
+	if s.opts.DefaultCommand != "" {
+		popts.Args = []string{"-c", s.opts.DefaultCommand}
+		title = s.opts.DefaultCommand
+	}
+	p, err := ptyx.Start(popts)
+	if err != nil {
+		return nil, err
+	}
+	id := s.alloc.Next()
+	pane := &session.Pane{
+		ID:    id,
+		PTY:   p,
+		Cols:  cols,
+		Rows:  rows,
+		Title: title,
+	}
+	s.panes[id] = pane
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.pumpPane(pane)
+	}()
+	return pane, nil
+}
+
+func (s *Server) pumpPane(pane *session.Pane) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := pane.PTY.Read(buf)
+		if n > 0 {
+			chunk := append([]byte(nil), buf[:n]...)
+			pane.AppendReplay(chunk)
+			if title, ok := session.ParseOSCTitle(chunk); ok {
+				s.mu.Lock()
+				pane.Title = title
+				own := s.owner[pane.ID]
+				sess := s.sessions[own.session]
+				if sess != nil {
+					if win := sess.Windows[own.window]; win != nil && win.Active == pane.ID {
+						s.autoRenameLocked(win)
+					}
+				}
+				s.mu.Unlock()
+			}
+			s.mu.Lock()
+			own := s.owner[pane.ID]
+			sess := s.sessions[own.session]
+			s.mu.Unlock()
+			if sess != nil {
+				s.broadcastOutput(sess, pane.ID, chunk)
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	_ = pane.PTY.Wait()
+	s.paneExited(pane)
+}
+
+func (s *Server) paneExited(pane *session.Pane) {
+	if pane.Closed() {
+		return
+	}
+	s.mu.Lock()
+	remain := s.opts.RemainOnExit
+	own, ok := s.owner[pane.ID]
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	if remain {
+		s.mu.Lock()
+		pane.Dead = true
+		sess := s.sessions[own.session]
+		s.mu.Unlock()
+		if sess != nil {
+			s.broadcastLayout(sess)
+		}
+		return
+	}
+	s.destroyPane(pane.ID, "pane exited")
+}
+
+func (s *Server) createSession(name string) (*liveSession, error) {
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
@@ -416,122 +739,168 @@ func (s *Server) createSession(name string) (*session, error) {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("session %q already exists", name)
 	}
-	id := name
-	s.mu.Unlock()
-
-	shell := s.cfg.Shell
-	if shell == "" {
-		shell = ptyx.DefaultShell()
-	}
-	p, err := ptyx.Start(ptyx.Options{Command: shell, Cols: 80, Rows: 24})
+	cols, rows := layout.ContentSize(80, 24)
+	pane, err := s.spawnPane(cols, rows)
 	if err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
-
-	sess := &session{
-		id:      id,
-		name:    name,
-		pty:     p,
-		clients: make(map[*peer]struct{}),
+	sess := &liveSession{
+		Session: session.NewSession(name),
+		clients: make(map[*peer]clientSize),
 	}
-
-	s.mu.Lock()
-	if _, exists := s.sessions[name]; exists {
-		s.mu.Unlock()
-		_ = p.Close()
-		return nil, fmt.Errorf("session %q already exists", name)
+	win := &session.Window{
+		Index:  0,
+		Name:   pane.Title,
+		Layout: layout.Leaf(uint32(pane.ID)),
+		Active: pane.ID,
 	}
+	sess.Windows[0] = win
+	sess.Current = 0
 	s.sessions[name] = sess
+	s.owner[pane.ID] = paneOwner{session: name, window: 0}
 	s.lastUsed = name
 	if n, err := strconv.Atoi(name); err == nil && n >= s.nextID {
 		s.nextID = n + 1
 	}
+	s.relayoutLocked(sess)
 	s.mu.Unlock()
-
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		s.pumpPTY(sess)
-	}()
 	return sess, nil
 }
 
-func (s *Server) pumpPTY(sess *session) {
-	buf := make([]byte, 32*1024)
-	for {
-		n, err := sess.pty.Read(buf)
-		if n > 0 {
-			chunk := append([]byte(nil), buf[:n]...)
-			s.broadcast(sess, chunk)
-		}
-		if err != nil {
-			break
-		}
-	}
-	_ = sess.pty.Wait()
-	s.sessionEnded(sess, "shell exited")
-}
-
-func (s *Server) broadcast(sess *session, chunk []byte) {
-	sess.mu.Lock()
-	sess.replay = append(sess.replay, chunk...)
-	if len(sess.replay) > replayLimit {
-		sess.replay = append([]byte(nil), sess.replay[len(sess.replay)-replayLimit:]...)
-	}
-	clients := make([]*peer, 0, len(sess.clients))
-	for cl := range sess.clients {
-		clients = append(clients, cl)
-	}
-	sess.mu.Unlock()
-
-	for _, cl := range clients {
-		_ = cl.write(protocol.Output{Data: chunk})
-	}
-}
-
-func (s *Server) sessionEnded(sess *session, reason string) {
+func (s *Server) destroyPane(id session.PaneID, reason string) {
 	s.mu.Lock()
-	if _, ok := s.sessions[sess.name]; ok {
-		delete(s.sessions, sess.name)
-		if s.lastUsed == sess.name {
+	pane := s.panes[id]
+	own, ok := s.owner[id]
+	if pane == nil || !ok {
+		s.mu.Unlock()
+		return
+	}
+	sess := s.sessions[own.session]
+	pane.MarkClosed()
+	delete(s.panes, id)
+	delete(s.owner, id)
+	if sess == nil {
+		s.mu.Unlock()
+		if pane.PTY != nil {
+			_ = pane.PTY.Close()
+		}
+		return
+	}
+	win := sess.Windows[own.window]
+	windowEmpty := false
+	sessionEmpty := false
+	if win != nil {
+		win.Layout = layout.Remove(win.Layout, uint32(id))
+		win.Zoomed = false
+		if win.Layout == nil {
+			delete(sess.Windows, win.Index)
+			windowEmpty = true
+			if sess.Current == win.Index {
+				idxs := sess.WindowIndices()
+				if len(idxs) > 0 {
+					sess.Current = idxs[0]
+				}
+			}
+		} else if win.Active == id {
+			leaves := layout.Leaves(win.Layout)
+			if len(leaves) > 0 {
+				win.Active = session.PaneID(leaves[0])
+			}
+		}
+	}
+	if len(sess.Windows) == 0 {
+		sessionEmpty = true
+		delete(s.sessions, sess.Name)
+		if s.lastUsed == sess.Name {
 			s.lastUsed = ""
 			for name := range s.sessions {
 				s.lastUsed = name
 				break
 			}
 		}
+	} else if !windowEmpty {
+		s.relayoutLocked(sess)
+	} else {
+		s.relayoutLocked(sess)
 	}
 	remaining := len(s.sessions)
 	closing := s.closing
+	pty := pane.PTY
 	s.mu.Unlock()
 
-	s.closeSession(sess, reason)
-	if remaining == 0 && !closing {
-		s.Shutdown()
+	if pty != nil {
+		_ = pty.Close()
 	}
+	if sessionEmpty {
+		s.closeSession(sess, reason)
+		if remaining == 0 && !closing {
+			s.Shutdown()
+		}
+		return
+	}
+	s.broadcastLayout(sess)
+	s.broadcastReplay(sess)
 }
 
-func (s *Server) closeSession(sess *session, reason string) {
-	sess.mu.Lock()
+func (s *Server) closeSession(sess *liveSession, reason string) {
+	s.mu.Lock()
 	if sess.closed {
-		sess.mu.Unlock()
+		s.mu.Unlock()
 		return
 	}
 	sess.closed = true
-	clients := make([]*peer, 0, len(sess.clients))
-	for cl := range sess.clients {
-		clients = append(clients, cl)
+	clients := clientList(sess)
+	sess.clients = make(map[*peer]clientSize)
+	var ptys []*ptyx.Session
+	for _, win := range sess.Windows {
+		for _, id := range layout.Leaves(win.Layout) {
+			if p := s.panes[session.PaneID(id)]; p != nil {
+				p.MarkClosed()
+				if p.PTY != nil {
+					ptys = append(ptys, p.PTY)
+				}
+				delete(s.panes, p.ID)
+				delete(s.owner, p.ID)
+			}
+		}
 	}
-	sess.clients = make(map[*peer]struct{})
-	sess.mu.Unlock()
+	sess.Windows = make(map[int]*session.Window)
+	s.mu.Unlock()
 
 	for _, cl := range clients {
 		_ = cl.write(protocol.Exit{Reason: reason})
 		_ = cl.conn.Close()
 	}
-	if sess.pty != nil {
-		_ = sess.pty.Close()
+	for _, p := range ptys {
+		_ = p.Close()
 	}
+}
+
+func (s *Server) killSessionByName(name string) error {
+	s.mu.Lock()
+	sess, ok := s.sessions[name]
+	if !ok {
+		s.mu.Unlock()
+		return fmt.Errorf("session %q not found", name)
+	}
+	delete(s.sessions, name)
+	if s.lastUsed == name {
+		s.lastUsed = ""
+		for n := range s.sessions {
+			s.lastUsed = n
+			break
+		}
+	}
+	remaining := len(s.sessions)
+	closing := s.closing
+	s.mu.Unlock()
+
+	s.closeSession(sess, "session killed")
+	if remaining == 0 && !closing {
+		s.Shutdown()
+	}
+	return nil
 }
 
 func prepareSocket(path string, logger *log.Logger) error {
