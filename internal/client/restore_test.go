@@ -31,7 +31,7 @@ func TestAttachDetachRestoresTTY(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	before, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
+	before, err := getTermios(int(tty.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestAttachDetachRestoresTTY(t *testing.T) {
 	}
 	<-done
 
-	after, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
+	after, err := getTermios(int(tty.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func openClientTTY(t *testing.T) (*os.File, *unix.Termios) {
 	if err := pty.Setsize(ptmx, &pty.Winsize{Cols: 80, Rows: 24}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
+	before, err := getTermios(int(tty.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func attachOnce(t *testing.T, tty *os.File, display Display, serve func(transpor
 
 func assertTTYRestored(t *testing.T, tty *os.File, before *unix.Termios) {
 	t.Helper()
-	after, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
+	after, err := getTermios(int(tty.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
