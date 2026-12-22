@@ -180,6 +180,48 @@ func TestContentSizeReservesStatus(t *testing.T) {
 	}
 }
 
+func TestReservationDefaultBottom(t *testing.T) {
+	t.Parallel()
+	c := DefaultReservation().Content(80, 24)
+	if c != (ContentRect{X: 0, Y: 0, Width: 80, Height: 23}) {
+		t.Fatalf("content = %+v", c)
+	}
+	if DefaultReservation().BarRow(24) != 23 {
+		t.Fatalf("bar row = %d", DefaultReservation().BarRow(24))
+	}
+}
+
+func TestReservationTopAndSides(t *testing.T) {
+	t.Parallel()
+	top := ReservationFor("top").Content(80, 24)
+	if top != (ContentRect{X: 0, Y: 1, Width: 80, Height: 23}) {
+		t.Fatalf("top content = %+v", top)
+	}
+	if ReservationFor("top").BarRow(24) != 0 {
+		t.Fatalf("top bar row = %d", ReservationFor("top").BarRow(24))
+	}
+	side := Reservation{Bottom: 1, Left: 2, Right: 3}.Content(80, 24)
+	if side != (ContentRect{X: 2, Y: 0, Width: 75, Height: 23}) {
+		t.Fatalf("side content = %+v", side)
+	}
+	x, y := top.ClampCursor(4, 0, 80, 24)
+	if x != 4 || y != 1 {
+		t.Fatalf("clamped cursor %d,%d", x, y)
+	}
+}
+
+func TestPlaceInOffsetsGeometry(t *testing.T) {
+	t.Parallel()
+	g, err := Compute(Leaf(0), 80, 23, DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	placed := PlaceIn(g, ContentRect{X: 0, Y: 1, Width: 80, Height: 23})
+	if placed.Leaves[0] != (Rect{X: 0, Y: 1, W: 80, H: 23}) {
+		t.Fatalf("placed = %+v", placed.Leaves[0])
+	}
+}
+
 func TestComputeTooSmallWindow(t *testing.T) {
 	t.Parallel()
 	_, err := Compute(Leaf(0), 1, 1, DefaultOptions())

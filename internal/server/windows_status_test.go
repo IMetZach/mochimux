@@ -78,7 +78,8 @@ func windowLabelActive(fr protocol.FrameFull, label string) bool {
 			r = ' '
 		}
 		if seen == idx {
-			return c.Attr&(1<<0) != 0 && c.Attr&(1<<5) != 0
+			bar := fr.Cells[(fr.Rows-1)*fr.Cols]
+			return c.BG != bar.BG
 		}
 		seen += len(string(r))
 	}

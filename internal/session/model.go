@@ -19,6 +19,7 @@ type Options struct {
 	AutomaticRename bool
 	RemainOnExit    bool
 	PaneBorder      bool
+	PaneBorderStyle string
 }
 
 // DefaultOptions returns the example-config defaults.
@@ -27,6 +28,7 @@ func DefaultOptions() Options {
 		AutomaticRename: true,
 		RemainOnExit:    false,
 		PaneBorder:      true,
+		PaneBorderStyle: "single",
 	}
 }
 
@@ -100,7 +102,7 @@ type Session struct {
 	// including the reserved status row. Zero means no size has been set.
 	ClientCols int
 	ClientRows int
-	// Cols/Rows are the window content size (client size minus StatusRows).
+	// Cols/Rows are the window content size after chrome reservation.
 	Cols int
 	Rows int
 }
@@ -173,6 +175,6 @@ func (s *Session) PaneCount() int {
 // LayoutOptions returns geometry options for these session defaults.
 func LayoutOptions(opts Options) layout.Options {
 	o := layout.DefaultOptions()
-	o.Borders = opts.PaneBorder
+	o.Borders = opts.PaneBorder && opts.PaneBorderStyle != "none"
 	return o
 }

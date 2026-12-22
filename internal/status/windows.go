@@ -10,10 +10,13 @@ import (
 
 // Cell is one status-row column after composing the format string and the
 // window list. Rune 0 is a wide-glyph continuation. Active marks the
-// current window so the painter can highlight it.
+// current window so the painter can highlight it. Session and Notify mark
+// the left session ID and the far-right notification cluster.
 type Cell struct {
-	Rune   rune
-	Active bool
+	Rune    rune
+	Active  bool
+	Session bool
+	Notify  bool
 }
 
 // ComposeOpts describes one status row.

@@ -11,19 +11,20 @@ Reload with `source-file /path/to/config.toml` from the command prompt. Unknown 
 | Key | Default | Notes |
 | --- | --- | --- |
 | `prefix` | `C-a` | Prefix key |
-| `status_position` | `bottom` | Only `bottom` is implemented |
+| `theme` | `tokyo-night` | `tokyo-night`, `tokyo-night-storm`, or `tokyo-night-light` |
+| `status_position` | `bottom` | `top` or `bottom` |
 | `status_align` | `right` | `left`, `center`, or `right` |
 | `status_format` | `#{time}  [#{notification_count}]` | Also `#{session_name}`, `#{window_index}`, `#{window_name}`, `#{window_flags}`, `#{window_list}`, `#{pane_id}` |
-| `status_windows` | `true` | Draw the session window list on the left of the status row |
+| `status_windows` | `true` | Draw the session window list in the middle of the status row |
 | `status_window_format` | `#{window_index}:#{window_name}#{window_flags}` | Inactive window entry |
 | `status_window_current_format` | `#{window_index}:#{window_name}#{window_flags}` | Current window entry |
 | `pane_border` | `true` | |
-| `pane_border_style` | `single` | Only `single` is implemented |
+| `pane_border_style` | `single` | `single` or `none` |
 | `history_limit` | `1000` | Must be at least 1 |
 | `copy_mode_keys` | `vi` | Only `vi` is implemented |
 | `clipboard_method` | `osc52` | Only `osc52` is implemented |
 
-`#{time}` is local time in `15:04`. `#{window_flags}` is `*` for the current window and `-` for the last window. `#{window_list}` expands to the untruncated list; when `status_format` contains that token, the separate left-side list is omitted so the two do not duplicate. Existing files without the new keys keep the default list.
+`#{time}` is local time in `15:04`. The painted status bar also shows `YYYY-MM-DD`, the hostname, the session ID, and notifications. `#{window_flags}` is `*` for the current window and `-` for the last window. `#{window_list}` expands to the untruncated list; when `status_format` contains that token, the separate window list is omitted so the two do not duplicate. Existing files without the new keys keep the default list, bottom status row, single borders, and `tokyo-night`.
 
 ## `[notifications]`
 

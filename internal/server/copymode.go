@@ -218,13 +218,7 @@ func (s *Server) paneSizeLocked(sess *liveSession, win *session.Window, pane *se
 	if sess == nil || win == nil || pane == nil {
 		return w, h
 	}
-	opt := session.LayoutOptions(s.opts)
-	var g layout.Geom
-	if win.Zoomed {
-		g = layout.ZoomGeom(uint32(win.Active), sess.Cols, sess.Rows)
-	} else if win.Layout != nil {
-		g, _ = layout.Compute(win.Layout, sess.Cols, sess.Rows, opt)
-	}
+	g := s.windowGeomLocked(sess, win)
 	if r, ok := g.Leaves[uint32(pane.ID)]; ok && r.W > 0 && r.H > 0 {
 		return r.W, r.H
 	}

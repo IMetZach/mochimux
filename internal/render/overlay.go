@@ -58,13 +58,27 @@ func OverlayLines(g Grid, lines []string) Grid {
 	return g
 }
 
-// PaintStatusRow replaces the bottom row with text using align.
+// PaintStatusRow replaces the status row with text using align. The row is
+// the bottom line, matching the default status_position.
 func PaintStatusRow(g Grid, text, align string) Grid {
+	return PaintStatusRowAt(g, g.Rows-1, text, align, "")
+}
+
+// PaintStatusRowAt replaces row y with a full-width themed status line.
+func PaintStatusRowAt(g Grid, y int, text, align, theme string) Grid {
 	if g.Rows < 1 || g.Cols < 1 {
 		return g
 	}
+	if y < 0 {
+		y = 0
+	}
+	if y >= g.Rows {
+		y = g.Rows - 1
+	}
 	row := status.Place(text, g.Cols, align)
-	y := g.Rows - 1
+	pal := status.LookupPalette(theme)
+	base := pal.BarStyle()
+	attr, ul, fg, bg := styleToProto(base)
 	for x := 0; x < g.Cols; x++ {
 		r := row[x]
 		if r == 0 {
@@ -75,7 +89,7 @@ func PaintStatusRow(g Grid, text, align string) Grid {
 		if w < 1 {
 			w = 1
 		}
-		g.Cells[y*g.Cols+x] = protocol.Cell{Rune: r, Text: string(r), Width: w}
+		g.Cells[y*g.Cols+x] = protocol.Cell{Rune: r, Text: string(r), Width: w, Attr: attr, Underline: ul, FG: fg, BG: bg}
 	}
 	g.CursorOn = false
 	return g

@@ -4,9 +4,10 @@
 //   - split-window -h (SplitHorizontal): panes side by side, vertical divider
 //   - split-window -v (SplitVertical): panes stacked, horizontal divider
 //
-// Window content size is the client area after reserving StatusRows (1) for
-// the Phase 03 status line. Borders, when enabled, consume a 1-cell slot on
-// each internal split edge. Minimum pane content size is MinSize×MinSize.
+// Window content size is the client area after reserving chrome on up to
+// four edges. The default reservation is one status row at the bottom.
+// Borders, when enabled, consume a 1-cell slot on each internal split edge.
+// Minimum pane content size is MinSize×MinSize.
 package layout
 
 import (
@@ -17,8 +18,8 @@ import (
 )
 
 const (
-	// StatusRows is reserved at the bottom of every client so Phase 03 can
-	// draw the status line without a surprise pty resize.
+	// StatusRows is the default chrome reserved for the status bar. Prefer
+	// Reservation so later chrome can occupy any of the four edges.
 	StatusRows = 1
 
 	// MinSize is the minimum pane content width and height.
@@ -26,6 +27,165 @@ const (
 
 	defaultRatio = 0.5
 )
+
+// Reservation is chrome reserved on each edge of a client terminal.
+// Content occupies the remaining rectangle. Left and Right stay zero in
+// this release; they exist so a later four-sided window list can dock
+// without another geometry rewrite.
+type Reservation struct {
+	Top, Bottom, Left, Right int
+}
+
+// ContentRect is the pane area after chrome reservation. Width and Height
+// are sizes, not exclusive ends.
+type ContentRect struct {
+	X, Y, Width, Height int
+}
+
+// Rect converts c to a layout rectangle.
+func (c ContentRect) Rect() Rect {
+	return Rect{X: c.X, Y: c.Y, W: c.Width, H: c.Height}
+}
+
+// DefaultReservation is one status row at the bottom and no side chrome.
+func DefaultReservation() Reservation {
+	return Reservation{Bottom: StatusRows}
+}
+
+// ReservationFor maps status_position to a reservation. Unknown values
+// keep the default bottom row.
+func ReservationFor(statusPosition string) Reservation {
+	if statusPosition == "top" {
+		return Reservation{Top: StatusRows}
+	}
+	return DefaultReservation()
+}
+
+// Content returns the pane rectangle after applying r to a cols×rows
+// terminal. Width and Height are at least 1.
+func (r Reservation) Content(cols, rows int) ContentRect {
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	top, bottom, left, right := r.Top, r.Bottom, r.Left, r.Right
+	if top < 0 {
+		top = 0
+	}
+	if bottom < 0 {
+		bottom = 0
+	}
+	if left < 0 {
+		left = 0
+	}
+	if right < 0 {
+		right = 0
+	}
+	if top+bottom >= rows {
+		if top >= rows {
+			top = rows - 1
+			if top < 0 {
+				top = 0
+			}
+		}
+		bottom = rows - top - 1
+		if bottom < 0 {
+			bottom = 0
+		}
+	}
+	if left+right >= cols {
+		if left >= cols {
+			left = cols - 1
+			if left < 0 {
+				left = 0
+			}
+		}
+		right = cols - left - 1
+		if right < 0 {
+			right = 0
+		}
+	}
+	w := cols - left - right
+	h := rows - top - bottom
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	return ContentRect{X: left, Y: top, Width: w, Height: h}
+}
+
+// BarRow is the status-bar row for this reservation. Top chrome wins when
+// both Top and Bottom are set. With neither, the last row is used.
+func (r Reservation) BarRow(rows int) int {
+	if rows < 1 {
+		return 0
+	}
+	if r.Top > 0 {
+		return 0
+	}
+	if r.Bottom > 0 {
+		y := rows - r.Bottom
+		if y < 0 {
+			return 0
+		}
+		return y
+	}
+	return rows - 1
+}
+
+// Contains reports whether (x, y) is inside the content rectangle.
+func (c ContentRect) Contains(x, y int) bool {
+	return x >= c.X && y >= c.Y && x < c.X+c.Width && y < c.Y+c.Height
+}
+
+// ClampCursor keeps (x, y) inside the content rectangle.
+func (c ContentRect) ClampCursor(x, y, cols, rows int) (int, int) {
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	if x >= cols {
+		x = cols - 1
+	}
+	if y >= rows {
+		y = rows - 1
+	}
+	if c.Width > 0 {
+		if x < c.X {
+			x = c.X
+		}
+		if x >= c.X+c.Width {
+			x = c.X + c.Width - 1
+		}
+	}
+	if c.Height > 0 {
+		if y < c.Y {
+			y = c.Y
+		}
+		if y >= c.Y+c.Height {
+			y = c.Y + c.Height - 1
+		}
+	}
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	return x, y
+}
 
 // SplitDir is the orientation of an internal split node.
 type SplitDir int
@@ -118,16 +278,38 @@ type Geom struct {
 var ErrTooSmall = errors.New("layout: not enough space for split")
 
 // ContentSize converts a client terminal size into window content size by
-// reserving StatusRows. Width is unchanged. Height is at least 1.
+// applying the default bottom status reservation. Width is unchanged.
+// Height is at least 1.
 func ContentSize(cols, rows int) (int, int) {
-	if cols < 1 {
-		cols = 1
+	c := DefaultReservation().Content(cols, rows)
+	return c.Width, c.Height
+}
+
+// OffsetGeom shifts every leaf and border rectangle by (dx, dy).
+func OffsetGeom(g Geom, dx, dy int) Geom {
+	if dx == 0 && dy == 0 {
+		return g
 	}
-	h := rows - StatusRows
-	if h < 1 {
-		h = 1
+	out := Geom{
+		Leaves:  make(map[uint32]Rect, len(g.Leaves)),
+		Borders: make([]Rect, len(g.Borders)),
 	}
-	return cols, h
+	for id, r := range g.Leaves {
+		r.X += dx
+		r.Y += dy
+		out.Leaves[id] = r
+	}
+	for i, r := range g.Borders {
+		r.X += dx
+		r.Y += dy
+		out.Borders[i] = r
+	}
+	return out
+}
+
+// PlaceIn offsets content-local geometry into the reserved content origin.
+func PlaceIn(g Geom, area ContentRect) Geom {
+	return OffsetGeom(g, area.X, area.Y)
 }
 
 // Leaves returns pane IDs in tree order: left/top child A, then B.
@@ -319,6 +501,11 @@ func ZoomGeom(active uint32, width, height int) Geom {
 			active: {X: 0, Y: 0, W: width, H: height},
 		},
 	}
+}
+
+// ZoomGeomIn is ZoomGeom placed at the content origin.
+func ZoomGeomIn(active uint32, area ContentRect) Geom {
+	return PlaceIn(ZoomGeom(active, area.Width, area.Height), area)
 }
 
 // Neighbor returns the nearest pane in dir from current, using rectangle
