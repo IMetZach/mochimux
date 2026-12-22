@@ -2,6 +2,7 @@ package client
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -36,7 +37,7 @@ func TestAttachDetachRestoresTTY(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	socket := t.TempDir() + "/c.sock"
+	socket := shortUnixSocket(t)
 	ln, err := transport.Unix{}.Listen(socket)
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +221,7 @@ func openClientTTY(t *testing.T) (*os.File, *unix.Termios) {
 
 func attachOnce(t *testing.T, tty *os.File, display Display, serve func(transport.Conn)) error {
 	t.Helper()
-	socket := t.TempDir() + "/c.sock"
+	socket := shortUnixSocket(t)
 	ln, err := transport.Unix{}.Listen(socket)
 	if err != nil {
 		t.Fatal(err)
@@ -253,6 +254,19 @@ func attachOnce(t *testing.T, tty *os.File, display Display, serve func(transpor
 		Rows:      24,
 		Term:      "screen-256color",
 	})
+}
+
+// shortUnixSocket returns a Unix socket path under /tmp. Darwin rejects
+// bind/connect when sun_path exceeds 104 bytes, and t.TempDir() on macOS
+// lives under a long /var/folders prefix plus the test name.
+func shortUnixSocket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "mx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, "c.sock")
 }
 
 func assertTTYRestored(t *testing.T, tty *os.File, before *unix.Termios) {

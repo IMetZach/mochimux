@@ -22,7 +22,12 @@ func TestBinaryLifecycle(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 
-	socket := filepath.Join(t.TempDir(), "e2e.sock")
+	sockDir, err := os.MkdirTemp("/tmp", "mx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	socket := filepath.Join(sockDir, "e2e.sock")
 	home := t.TempDir()
 	xdg := t.TempDir()
 	run := func(args ...string) (string, string, error) {

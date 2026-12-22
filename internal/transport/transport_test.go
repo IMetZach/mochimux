@@ -12,7 +12,11 @@ import (
 func TestUnixListenDialEchoClose(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("/tmp", "mx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	endpoint := filepath.Join(dir, "sock")
 
 	ln, err := Unix{}.Listen(endpoint)

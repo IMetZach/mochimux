@@ -18,6 +18,19 @@ import (
 	"github.com/IMetZach/mochimux/internal/transport"
 )
 
+// shortTempDir returns a directory under /tmp. Darwin Unix sockets fail with
+// "invalid argument" when the path exceeds 104 bytes, and t.TempDir() on
+// macOS is under a long /var/folders prefix plus the test name.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "mx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func skipWithoutPTY(t *testing.T) {
 	t.Helper()
 	f, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
@@ -36,7 +49,7 @@ func startTestServerCfg(t *testing.T, file *config.File, now func() time.Time) (
 	t.Helper()
 	skipWithoutPTY(t)
 
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", shortTempDir(t))
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("MOCHIMUX_CONFIG", "")
