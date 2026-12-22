@@ -25,6 +25,8 @@ type Render struct {
 	StatusAlign               string
 	StatusFormat              string
 	StatusWindows             bool
+	StatusWindowsPosition     string
+	StatusWindowsMaxWidth     int
 	StatusWindowFormat        string
 	StatusWindowCurrentFormat string
 	PaneBorder                bool
@@ -40,6 +42,8 @@ const (
 	DefaultStatusWindowCurrentFormat = "#{window_index}:#{window_name}#{window_flags}"
 	// DefaultStatusPosition is the backward-compatible status row.
 	DefaultStatusPosition = "bottom"
+	// DefaultStatusWindowsMaxWidth is the left/right window-list cap.
+	DefaultStatusWindowsMaxWidth = 24
 	// DefaultStatusAlign is the v1 required alignment.
 	DefaultStatusAlign = "right"
 	// DefaultPaneBorderStyle is the default border glyph set.
@@ -73,6 +77,8 @@ func DefaultRender() Render {
 		StatusAlign:               DefaultStatusAlign,
 		StatusFormat:              DefaultStatusFormat,
 		StatusWindows:             true,
+		StatusWindowsPosition:     DefaultStatusPosition,
+		StatusWindowsMaxWidth:     DefaultStatusWindowsMaxWidth,
 		StatusWindowFormat:        DefaultStatusWindowFormat,
 		StatusWindowCurrentFormat: DefaultStatusWindowCurrentFormat,
 		PaneBorder:                true,
@@ -105,6 +111,14 @@ func (r Render) Normalize() Render {
 	default:
 		r.StatusPosition = d.StatusPosition
 	}
+	switch r.StatusWindowsPosition {
+	case "top", "bottom", "left", "right":
+	default:
+		r.StatusWindowsPosition = r.StatusPosition
+	}
+	if r.StatusWindowsMaxWidth < 1 {
+		r.StatusWindowsMaxWidth = d.StatusWindowsMaxWidth
+	}
 	switch r.StatusAlign {
 	case "left", "center", "right":
 	default:
@@ -131,6 +145,8 @@ type Global struct {
 	StatusAlign               string `toml:"status_align"`
 	StatusFormat              string `toml:"status_format"`
 	StatusWindows             *bool  `toml:"status_windows"`
+	StatusWindowsPosition     string `toml:"status_windows_position"`
+	StatusWindowsMaxWidth     *int   `toml:"status_windows_max_width"`
 	StatusWindowFormat        string `toml:"status_window_format"`
 	StatusWindowCurrentFormat string `toml:"status_window_current_format"`
 	PaneBorder                *bool  `toml:"pane_border"`
@@ -176,6 +192,8 @@ type File struct {
 	StatusAlign               string
 	StatusFormat              string
 	StatusWindows             bool
+	StatusWindowsPosition     string
+	StatusWindowsMaxWidth     int
 	StatusWindowFormat        string
 	StatusWindowCurrentFormat string
 	PaneBorder                bool
@@ -233,6 +251,8 @@ func (f *File) Render() Render {
 		StatusAlign:               f.StatusAlign,
 		StatusFormat:              f.StatusFormat,
 		StatusWindows:             f.StatusWindows,
+		StatusWindowsPosition:     f.StatusWindowsPosition,
+		StatusWindowsMaxWidth:     f.StatusWindowsMaxWidth,
 		StatusWindowFormat:        f.StatusWindowFormat,
 		StatusWindowCurrentFormat: f.StatusWindowCurrentFormat,
 		PaneBorder:                f.PaneBorder,
@@ -296,6 +316,8 @@ func validate(raw rawFile, path string) (*File, error) {
 		StatusAlign:               DefaultStatusAlign,
 		StatusFormat:              DefaultStatusFormat,
 		StatusWindows:             true,
+		StatusWindowsPosition:     DefaultStatusPosition,
+		StatusWindowsMaxWidth:     DefaultStatusWindowsMaxWidth,
 		StatusWindowFormat:        DefaultStatusWindowFormat,
 		StatusWindowCurrentFormat: DefaultStatusWindowCurrentFormat,
 		PaneBorder:                true,
@@ -336,6 +358,21 @@ func validate(raw rawFile, path string) (*File, error) {
 			return nil, fmt.Errorf("config %s: status_position %q is not supported (want top or bottom)", label, g.StatusPosition)
 		}
 		f.StatusPosition = g.StatusPosition
+	}
+	f.StatusWindowsPosition = f.StatusPosition
+	if g.StatusWindowsPosition != "" {
+		switch g.StatusWindowsPosition {
+		case "top", "bottom", "left", "right":
+			f.StatusWindowsPosition = g.StatusWindowsPosition
+		default:
+			return nil, fmt.Errorf("config %s: status_windows_position %q is not supported (want top, bottom, left, or right)", label, g.StatusWindowsPosition)
+		}
+	}
+	if g.StatusWindowsMaxWidth != nil {
+		if *g.StatusWindowsMaxWidth < 1 {
+			return nil, fmt.Errorf("config %s: status_windows_max_width must be a positive integer", label)
+		}
+		f.StatusWindowsMaxWidth = *g.StatusWindowsMaxWidth
 	}
 	if g.StatusAlign != "" {
 		switch g.StatusAlign {

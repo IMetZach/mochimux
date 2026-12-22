@@ -16,9 +16,9 @@
 // viewport is painted with Daifuku onto the pane plane for that client only.
 //
 // Size: the session content size is the minimum width and height among
-// attached clients after reserving one status row. A larger client will
-// letterbox at the top-left in Phase 03. Zero attached clients keep the
-// last size; ptys are never shrunk to 0×0.
+// attached clients after reserving chrome (status bar, opposite window
+// list bar, or left/right sidebar). A larger client will letterbox. Zero
+// attached clients keep the last size; ptys are never shrunk to 0×0.
 package server
 
 import (
@@ -566,23 +566,37 @@ func (s *Server) recomputeSizeLocked(sess *liveSession) {
 		}
 	}
 	sess.ClientCols, sess.ClientRows = minC, minR
-	content := s.contentAreaLocked(minC, minR)
+	content := s.contentAreaLocked(sess, minC, minR)
 	sess.Cols, sess.Rows = content.Width, content.Height
 }
 
-func (s *Server) reservationLocked() layout.Reservation {
-	return layout.ReservationFor(s.render.StatusPosition)
+func (s *Server) reservationLocked(sess *liveSession, cols, rows int) layout.Reservation {
+	cfg := s.render.Normalize()
+	show := cfg.StatusWindows && !strings.Contains(cfg.StatusFormat, "#{window_list}")
+	side := 0
+	if show && (cfg.StatusWindowsPosition == "left" || cfg.StatusWindowsPosition == "right") {
+		side = status.SidebarWidth(statusWindowsLocked(sess), status.Context{
+			WindowFormat:        cfg.StatusWindowFormat,
+			WindowCurrentFormat: cfg.StatusWindowCurrentFormat,
+		}, cfg.StatusWindowFormat, cfg.StatusWindowCurrentFormat, cfg.StatusWindowsMaxWidth, cols)
+	}
+	return layout.ReservationForChrome(layout.Chrome{
+		StatusPosition:  cfg.StatusPosition,
+		WindowsPosition: cfg.StatusWindowsPosition,
+		ShowWindows:     show,
+		SidebarWidth:    side,
+	})
 }
 
-func (s *Server) contentAreaLocked(cols, rows int) layout.ContentRect {
-	return s.reservationLocked().Content(cols, rows)
+func (s *Server) contentAreaLocked(sess *liveSession, cols, rows int) layout.ContentRect {
+	return s.reservationLocked(sess, cols, rows).Content(cols, rows)
 }
 
 func (s *Server) windowGeomLocked(sess *liveSession, win *session.Window) layout.Geom {
 	if sess == nil || win == nil {
 		return layout.Geom{}
 	}
-	area := s.contentAreaLocked(sess.ClientCols, sess.ClientRows)
+	area := s.contentAreaLocked(sess, sess.ClientCols, sess.ClientRows)
 	if area.Width < 1 {
 		area.Width = sess.Cols
 	}
@@ -600,9 +614,27 @@ func (s *Server) windowGeomLocked(sess *liveSession, win *session.Window) layout
 }
 
 func (s *Server) relayoutLocked(sess *liveSession) {
+	if sess == nil {
+		return
+	}
+	if sess.ClientCols > 0 && sess.ClientRows > 0 {
+		s.recomputeSizeLocked(sess)
+		if len(sess.clients) == 0 {
+			area := s.contentAreaLocked(sess, sess.ClientCols, sess.ClientRows)
+			sess.Cols, sess.Rows = area.Width, area.Height
+		}
+	}
 	win := sess.CurrentWindow()
 	if win == nil || win.Layout == nil {
 		return
+	}
+	s.autoRenameLocked(win)
+	if sess.ClientCols > 0 && sess.ClientRows > 0 {
+		s.recomputeSizeLocked(sess)
+		if len(sess.clients) == 0 {
+			area := s.contentAreaLocked(sess, sess.ClientCols, sess.ClientRows)
+			sess.Cols, sess.Rows = area.Width, area.Height
+		}
 	}
 	opt := session.LayoutOptions(s.opts)
 	var g layout.Geom
@@ -629,7 +661,6 @@ func (s *Server) relayoutLocked(sess *liveSession) {
 			_ = p.PTY.Resize(uint16(r.W), uint16(r.H))
 		}
 	}
-	s.autoRenameLocked(win)
 }
 
 func (s *Server) autoRenameLocked(win *session.Window) {
@@ -771,7 +802,7 @@ func (s *Server) paintLocked(sess *liveSession, viewer *peer) (render.Grid, stri
 		count = s.notes.Len()
 	}
 	notifyText, notifyWidth := s.notifyPaintLocked(sess, now)
-	content := s.contentAreaLocked(cols, rows)
+	content := s.contentAreaLocked(sess, cols, rows)
 	req := render.Request{
 		Cols:        cols,
 		Rows:        rows,
@@ -866,20 +897,22 @@ func (s *Server) clientGridLocked(sess *liveSession, cl *peer, sessionGrid rende
 		count = s.notes.Len()
 	}
 	return render.LetterboxStatus(sessionGrid, cc, rr, render.StatusBar{
-		Text:          statusText,
-		Align:         s.render.StatusAlign,
-		NotifyText:    notifyText,
-		NotifyWidth:   notifyWidth,
-		Windows:       statusWindowsLocked(sess),
-		ShowWindows:   show,
-		WindowFormat:  s.render.StatusWindowFormat,
-		CurrentFormat: s.render.StatusWindowCurrentFormat,
-		Theme:         s.render.Theme,
-		Position:      s.render.StatusPosition,
-		SessionID:     sess.Name,
-		Hostname:      status.Hostname(),
-		Copy:          copyOn,
-		Now:           now,
+		Text:            statusText,
+		Align:           s.render.StatusAlign,
+		NotifyText:      notifyText,
+		NotifyWidth:     notifyWidth,
+		Windows:         statusWindowsLocked(sess),
+		ShowWindows:     show,
+		WindowFormat:    s.render.StatusWindowFormat,
+		CurrentFormat:   s.render.StatusWindowCurrentFormat,
+		Theme:           s.render.Theme,
+		Position:        s.render.StatusPosition,
+		WindowsPosition: s.render.StatusWindowsPosition,
+		WindowsMaxWidth: s.render.StatusWindowsMaxWidth,
+		SessionID:       sess.Name,
+		Hostname:        status.Hostname(),
+		Copy:            copyOn,
+		Now:             now,
 		Context: status.Context{
 			Time:                now,
 			NotificationCount:   count,
@@ -975,7 +1008,7 @@ func (s *Server) applyClientOverlayLocked(cl *peer, grid render.Grid) render.Gri
 	if cl == nil {
 		return grid
 	}
-	barY := layout.ReservationFor(s.render.StatusPosition).BarRow(grid.Rows)
+	barY := layout.StatusRow(s.render.StatusPosition, grid.Rows)
 	if cl.flash != "" && cl.overlay == overlayNone {
 		return render.PaintStatusRowAt(grid, barY, cl.flash, "left", s.render.Theme)
 	}
@@ -1098,6 +1131,7 @@ func (s *Server) pumpPane(pane *session.Pane) {
 					if sess != nil {
 						if win := sess.Windows[own.window]; win != nil && win.Active == pane.ID {
 							s.autoRenameLocked(win)
+							s.relayoutLocked(sess)
 						}
 					}
 					s.mu.Unlock()
@@ -1110,6 +1144,7 @@ func (s *Server) pumpPane(pane *session.Pane) {
 				if sess != nil {
 					if win := sess.Windows[own.window]; win != nil && win.Active == pane.ID {
 						s.autoRenameLocked(win)
+						s.relayoutLocked(sess)
 					}
 				}
 				s.mu.Unlock()
@@ -1189,6 +1224,9 @@ func (s *Server) createSession(name string) (*liveSession, error) {
 	}
 	sess.Windows[0] = win
 	sess.Current = 0
+	sess.ClientCols, sess.ClientRows = 80, 24
+	area := s.contentAreaLocked(sess, 80, 24)
+	sess.Cols, sess.Rows = area.Width, area.Height
 	s.sessions[name] = sess
 	s.owner[pane.ID] = paneOwner{session: name, window: 0}
 	s.lastUsed = name

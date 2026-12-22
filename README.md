@@ -222,7 +222,9 @@ Unknown sections and unknown keys are errors. See also [docs/config.md](docs/con
 | `status_position` | `bottom` | `top` or `bottom` |
 | `status_align` | `right` | `left`, `center`, or `right` |
 | `status_format` | `#{time}  [#{notification_count}]` | Format string; see tokens below |
-| `status_windows` | `true` | Draw the window list in the middle of the status row |
+| `status_windows` | `true` | Draw the window list |
+| `status_windows_position` | follows `status_position` | `top`, `bottom`, `left`, or `right` |
+| `status_windows_max_width` | `24` | Positive integer; max columns for a left or right list |
 | `status_window_format` | `#{window_index}:#{window_name}#{window_flags}` | Inactive window entry |
 | `status_window_current_format` | `#{window_index}:#{window_name}#{window_flags}` | Current window entry |
 | `pane_border` | `true` | `true` or `false` |
@@ -310,7 +312,9 @@ Unbound commands stay in the generated file so you can bind them. Suggested keys
 
 Borders are on and single-line by default, including after zoom and resize. `pane_border = false` or `pane_border_style = "none"` removes the divider and gives those cells to pane content. The status line is the bottom row by default; `status_position = "top"` moves it to row 0. Command prompts, flash messages, and notifications follow that row.
 
-The status bar spans the full terminal width with a Tokyo Night background. The left end shows the session ID. The middle lists windows as `index:name` when `status_windows` is enabled, with `*` on the current window and `-` on the last window. The current entry uses a distinct background from the rest of the bar. When the list does not fit, it windows around the current entry and marks hidden windows with `<` and `>`. The right end shows `YYYY-MM-DD` next to the time, then the hostname, then notifications on the far right. The theme name is not drawn. `#{time}` updates while a client is attached.
+The status bar spans the full terminal width with a Tokyo Night background. The left end shows the session ID. The right end shows `YYYY-MM-DD` next to the time, then the hostname, then notifications on the far right. The theme name is not drawn. `#{time}` updates while a client is attached.
+
+`status_windows_position` docks the window list. When it matches `status_position`, the middle of the status bar lists windows as `index:name`, with `*` on the current window and `-` on the last window. The current entry uses a distinct background from the rest of the bar. When the list does not fit, it windows around the current entry and marks hidden windows with `<` and `>`. When the list is on the opposite horizontal edge, that edge gets its own full-width Tokyo Night row and the status-bar middle stays blank. `left` or `right` draws a shrink-to-fit sidebar in the content area, capped by `status_windows_max_width`, with one window per row, a divider against the panes, truncation for long names, and scrolling that keeps the active window visible. The sidebar never covers the status-bar row. Set `status_windows = false` to hide the list and reserve no extra bar or sidebar.
 
 A client larger than the session draws the session in the content rectangle and fills the remainder with a dotted cell. The status line stays on that client's reserved row. Two clients share one session; the session size follows the smaller client after reserving chrome. Detach and reattach keep layout and scrollback. Input from any attached client goes to the session's active pane.
 

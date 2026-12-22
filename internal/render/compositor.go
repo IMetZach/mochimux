@@ -16,8 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"strings"
-
 	"github.com/IMetZach/daifuku"
 
 	"github.com/IMetZach/mochimux/internal/config"
@@ -28,10 +26,11 @@ import (
 )
 
 const (
-	zPane   = 1
-	zBorder = 2
-	zStatus = 3
-	zNotify = 4
+	zPane    = 1
+	zBorder  = 2
+	zWindows = 3
+	zStatus  = 4
+	zNotify  = 5
 )
 
 // PaneView is one visible pane for a paint.
@@ -115,16 +114,18 @@ func (g Grid) TextRow(y int) string {
 type Compositor struct {
 	mu sync.Mutex
 
-	scr    *daifuku.Screen
-	inR    *os.File
-	inW    *os.File
-	out    bytes.Buffer
-	cols   int
-	rows   int
-	panes  map[uint32]*daifuku.Plane
-	border *daifuku.Plane
-	status *daifuku.Plane
-	notify *daifuku.Plane
+	scr     *daifuku.Screen
+	inR     *os.File
+	inW     *os.File
+	out     bytes.Buffer
+	cols    int
+	rows    int
+	panes   map[uint32]*daifuku.Plane
+	border  *daifuku.Plane
+	windows *daifuku.Plane
+	status  *daifuku.Plane
+	notify  *daifuku.Plane
+	showWin bool
 }
 
 // New opens an off-tty compositor at 80×24.
@@ -154,6 +155,10 @@ func (c *Compositor) closeScreenLocked() {
 	if c.border != nil {
 		c.border.Close()
 		c.border = nil
+	}
+	if c.windows != nil {
+		c.windows.Close()
+		c.windows = nil
 	}
 	if c.status != nil {
 		c.status.Close()
@@ -210,6 +215,7 @@ func (c *Compositor) ensureScreen(cols, rows int) error {
 	c.inR, c.inW = pr, pw
 	c.cols, c.rows = cols, rows
 	c.border = scr.NewPlane(0, 0, cols, rows)
+	c.windows = scr.NewPlane(0, 0, cols, 1)
 	c.status = scr.NewPlane(0, rows-1, cols, 1)
 	// Notification plane stays on the status row and is left empty; the
 	// status composer paints notification text on the far right.
@@ -217,6 +223,10 @@ func (c *Compositor) ensureScreen(cols, rows int) error {
 	if c.border != nil {
 		c.border.SetZ(zBorder)
 		c.border.SetPassthrough()
+	}
+	if c.windows != nil {
+		c.windows.SetZ(zWindows)
+		c.windows.SetBase(daifuku.Style{})
 	}
 	if c.status != nil {
 		c.status.SetZ(zStatus)
@@ -357,7 +367,9 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 	if req.Hostname != "" {
 		stCtx.Hostname = req.Hostname
 	}
-	barY := layout.ReservationFor(cfg.StatusPosition).BarRow(rows)
+	chrome := chromeFor(cfg, req.Windows, stCtx, cols)
+	res := layout.ReservationForChrome(chrome)
+	barY := layout.StatusRow(cfg.StatusPosition, rows)
 	pal := status.LookupPalette(cfg.Theme)
 	if c.status != nil {
 		c.status.Clear()
@@ -370,6 +382,7 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 		row := composeBar(cols, cfg, req, stCtx, now)
 		paintStatusRow(c.status, row, pal)
 	}
+	c.paintWindowsLocked(cfg, req, stCtx, pal, res, cols, rows)
 	if c.notify != nil {
 		c.notify.Clear()
 		c.notify.Move(0, barY)
@@ -408,18 +421,82 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 }
 
 func showWindowList(cfg config.Render) bool {
-	return cfg.StatusWindows && !strings.Contains(cfg.StatusFormat, "#{window_list}")
+	return status.ShowWindowChrome(cfg.StatusWindows, cfg.StatusFormat)
+}
+
+func windowsOnStatus(cfg config.Render) bool {
+	return showWindowList(cfg) && status.WindowsOnStatus(cfg.StatusPosition, cfg.StatusWindowsPosition)
+}
+
+func chromeFor(cfg config.Render, windows []status.Window, ctx status.Context, cols int) layout.Chrome {
+	cfg = cfg.Normalize()
+	show := showWindowList(cfg)
+	side := 0
+	if show && (cfg.StatusWindowsPosition == "left" || cfg.StatusWindowsPosition == "right") {
+		side = status.SidebarWidth(windows, ctx, cfg.StatusWindowFormat, cfg.StatusWindowCurrentFormat, cfg.StatusWindowsMaxWidth, cols)
+	}
+	return layout.Chrome{
+		StatusPosition:  cfg.StatusPosition,
+		WindowsPosition: cfg.StatusWindowsPosition,
+		ShowWindows:     show,
+		SidebarWidth:    side,
+	}
 }
 
 func contentArea(req Request, cols, rows int) layout.Rect {
 	if req.Content.W > 0 && req.Content.H > 0 {
 		return req.Content
 	}
-	area := layout.ReservationFor(req.Cfg.StatusPosition).Content(cols, rows)
-	if req.ContentRows > 0 && req.Cfg.StatusPosition != "top" {
+	cfg := req.Cfg.Normalize()
+	ctx := req.Status
+	ctx.Windows = req.Windows
+	area := layout.ReservationForChrome(chromeFor(cfg, req.Windows, ctx, cols)).Content(cols, rows)
+	if req.ContentRows > 0 && cfg.StatusPosition != "top" && cfg.StatusWindowsPosition != "top" {
 		area.Height = req.ContentRows
 	}
 	return area.Rect()
+}
+
+func (c *Compositor) paintWindowsLocked(cfg config.Render, req Request, stCtx status.Context, pal status.Palette, res layout.Reservation, cols, rows int) {
+	if c.windows == nil {
+		return
+	}
+	c.windows.Clear()
+	c.showWin = false
+	if !showWindowList(cfg) || windowsOnStatus(cfg) {
+		c.windows.Move(0, 0)
+		c.windows.Resize(1, 1)
+		return
+	}
+	c.showWin = true
+	if barY := layout.WindowsBarRow(cfg.StatusPosition, cfg.StatusWindowsPosition, true, rows); barY >= 0 {
+		c.windows.Move(0, barY)
+		c.windows.Resize(cols, 1)
+		c.windows.SetBase(pal.BarStyle())
+		row := status.ComposeWindowBar(cols, req.Windows, stCtx, cfg.StatusWindowFormat, cfg.StatusWindowCurrentFormat)
+		paintStatusRow(c.windows, row, pal)
+		return
+	}
+	side := res.SidebarRect(cols, rows, cfg.StatusWindowsPosition)
+	if side.Width < 1 || side.Height < 1 {
+		c.showWin = false
+		c.windows.Move(0, 0)
+		c.windows.Resize(1, 1)
+		return
+	}
+	c.windows.Move(side.X, side.Y)
+	c.windows.Resize(side.Width, side.Height)
+	c.windows.SetBase(pal.BarStyle())
+	painted := status.ComposeSidebar(status.SidebarOpts{
+		Width:         side.Width,
+		Height:        side.Height,
+		Side:          cfg.StatusWindowsPosition,
+		Windows:       req.Windows,
+		WindowFormat:  cfg.StatusWindowFormat,
+		CurrentFormat: cfg.StatusWindowCurrentFormat,
+		Context:       stCtx,
+	})
+	paintSidebar(c.windows, painted, pal)
 }
 
 func clampCursor(content layout.Rect, x, y, cols, rows int) (int, int) {
@@ -437,7 +514,7 @@ func composeBar(cols int, cfg config.Render, req Request, stCtx status.Context, 
 		SessionID:         stCtx.SessionName,
 		Copy:              req.Copy,
 		Windows:           req.Windows,
-		ShowWindows:       showWindowList(cfg),
+		ShowWindows:       windowsOnStatus(cfg),
 		WindowFormat:      cfg.StatusWindowFormat,
 		CurrentFormat:     cfg.StatusWindowCurrentFormat,
 		Context:           stCtx,
@@ -446,6 +523,32 @@ func composeBar(cols int, cfg config.Render, req Request, stCtx status.Context, 
 		NotifyText:        req.NotifyText,
 		NotificationCount: stCtx.NotificationCount,
 	})
+}
+
+func paintSidebar(p *daifuku.Plane, side status.Sidebar, pal status.Palette) {
+	if p == nil || side.Width < 1 || side.Height < 1 {
+		return
+	}
+	for y := 0; y < side.Height; y++ {
+		x := 0
+		for x < side.Width {
+			c := side.At(x, y)
+			if c.Rune == 0 {
+				x++
+				continue
+			}
+			r := c.Rune
+			if r == 0 {
+				r = ' '
+			}
+			p.SetCell(x, y, r, pal.StyleFor(c))
+			w := daifuku.StringWidth(string(r))
+			if w < 1 {
+				w = 1
+			}
+			x += w
+		}
+	}
 }
 
 func paintStatusRow(p *daifuku.Plane, row []status.Cell, pal status.Palette) {
@@ -513,6 +616,10 @@ func (c *Compositor) flattenLocked() Grid {
 		ox, oy := c.border.Origin()
 		layers = append(layers, layered{p: c.border, z: c.border.Z(), ox: ox, oy: oy})
 	}
+	if c.windows != nil && c.showWin {
+		ox, oy := c.windows.Origin()
+		layers = append(layers, layered{p: c.windows, z: c.windows.Z(), ox: ox, oy: oy})
+	}
 	if c.status != nil {
 		ox, oy := c.status.Origin()
 		layers = append(layers, layered{p: c.status, z: c.status.Z(), ox: ox, oy: oy})
@@ -578,21 +685,23 @@ func (c *Compositor) blitPlane(p *daifuku.Plane, ox, oy int, g *Grid) {
 
 // StatusBar is the client-width status row drawn after letterboxing.
 type StatusBar struct {
-	Text          string
-	Align         string
-	NotifyText    string
-	NotifyWidth   int
-	Windows       []status.Window
-	ShowWindows   bool
-	WindowFormat  string
-	CurrentFormat string
-	Context       status.Context
-	Theme         string
-	Position      string
-	SessionID     string
-	Hostname      string
-	Copy          bool
-	Now           time.Time
+	Text            string
+	Align           string
+	NotifyText      string
+	NotifyWidth     int
+	Windows         []status.Window
+	ShowWindows     bool
+	WindowFormat    string
+	CurrentFormat   string
+	Context         status.Context
+	Theme           string
+	Position        string
+	WindowsPosition string
+	WindowsMaxWidth int
+	SessionID       string
+	Hostname        string
+	Copy            bool
+	Now             time.Time
 }
 
 // Letterbox copies session onto a client-sized grid. Extra cells are filled
@@ -627,9 +736,23 @@ func LetterboxStatus(session Grid, clientCols, clientRows int, bar StatusBar) Gr
 	for i := range out.Cells {
 		out.Cells[i] = dot
 	}
-	res := layout.ReservationFor(bar.Position)
+	cfg := config.Render{
+		StatusPosition:            bar.Position,
+		StatusWindows:             bar.ShowWindows,
+		StatusWindowsPosition:     bar.WindowsPosition,
+		StatusWindowsMaxWidth:     bar.WindowsMaxWidth,
+		StatusWindowFormat:        bar.WindowFormat,
+		StatusWindowCurrentFormat: bar.CurrentFormat,
+	}.Normalize()
+	if bar.WindowsPosition == "" {
+		cfg.StatusWindowsPosition = cfg.StatusPosition
+	}
+	clientChrome := chromeFor(cfg, bar.Windows, bar.Context, clientCols)
+	sessionChrome := chromeFor(cfg, bar.Windows, bar.Context, session.Cols)
+	res := layout.ReservationForChrome(clientChrome)
+	sessionRes := layout.ReservationForChrome(sessionChrome)
 	content := res.Content(clientCols, clientRows)
-	sessionContent := res.Content(session.Cols, session.Rows)
+	sessionContent := sessionRes.Content(session.Cols, session.Rows)
 	copyW, copyH := sessionContent.Width, sessionContent.Height
 	if copyW > content.Width {
 		copyW = content.Width
@@ -655,7 +778,7 @@ func LetterboxStatus(session Grid, clientCols, clientRows int, bar StatusBar) Gr
 		SessionID:         sessionID,
 		Copy:              bar.Copy,
 		Windows:           bar.Windows,
-		ShowWindows:       bar.ShowWindows,
+		ShowWindows:       bar.ShowWindows && status.WindowsOnStatus(cfg.StatusPosition, cfg.StatusWindowsPosition),
 		WindowFormat:      bar.WindowFormat,
 		CurrentFormat:     bar.CurrentFormat,
 		Context:           bar.Context,
@@ -665,13 +788,65 @@ func LetterboxStatus(session Grid, clientCols, clientRows int, bar StatusBar) Gr
 		NotificationCount: bar.Context.NotificationCount,
 	})
 	pal := status.LookupPalette(bar.Theme)
-	y := res.BarRow(clientRows)
+	y := layout.StatusRow(cfg.StatusPosition, clientRows)
 	for x := 0; x < clientCols; x++ {
 		out.Cells[y*clientCols+x] = statusCellsToProto(row, x, pal)
 	}
+	paintLetterboxWindows(&out, cfg, bar, pal, res, clientCols, clientRows)
 	out.CursorX, out.CursorY, out.CursorOn = session.CursorX, session.CursorY, session.CursorOn
 	out.CursorX, out.CursorY = content.ClampCursor(out.CursorX, out.CursorY, clientCols, clientRows)
 	return out
+}
+
+func paintLetterboxWindows(out *Grid, cfg config.Render, bar StatusBar, pal status.Palette, res layout.Reservation, cols, rows int) {
+	if out == nil || !showWindowList(cfg) || windowsOnStatus(cfg) {
+		return
+	}
+	if barY := layout.WindowsBarRow(cfg.StatusPosition, cfg.StatusWindowsPosition, true, rows); barY >= 0 {
+		row := status.ComposeWindowBar(cols, bar.Windows, bar.Context, cfg.StatusWindowFormat, cfg.StatusWindowCurrentFormat)
+		for x := 0; x < cols && x < len(row); x++ {
+			out.Cells[barY*cols+x] = statusCellsToProto(row, x, pal)
+		}
+		return
+	}
+	side := res.SidebarRect(cols, rows, cfg.StatusWindowsPosition)
+	if side.Width < 1 || side.Height < 1 {
+		return
+	}
+	painted := status.ComposeSidebar(status.SidebarOpts{
+		Width:         side.Width,
+		Height:        side.Height,
+		Side:          cfg.StatusWindowsPosition,
+		Windows:       bar.Windows,
+		WindowFormat:  cfg.StatusWindowFormat,
+		CurrentFormat: cfg.StatusWindowCurrentFormat,
+		Context:       bar.Context,
+	})
+	for y := 0; y < side.Height; y++ {
+		for x := 0; x < side.Width; x++ {
+			c := painted.At(x, y)
+			gx, gy := side.X+x, side.Y+y
+			if gx < 0 || gy < 0 || gx >= cols || gy >= rows {
+				continue
+			}
+			if c.Rune == 0 {
+				out.Cells[gy*cols+gx] = protocol.Cell{Width: 0}
+				continue
+			}
+			glyph := c.Rune
+			if glyph == 0 {
+				glyph = ' '
+			}
+			w := daifuku.StringWidth(string(glyph))
+			if w < 1 {
+				w = 1
+			}
+			cell := protocol.Cell{Rune: glyph, Text: string(glyph), Width: w}
+			attr, ul, fg, bg := styleToProto(pal.StyleFor(c))
+			cell.Attr, cell.Underline, cell.FG, cell.BG = attr, ul, fg, bg
+			out.Cells[gy*cols+gx] = cell
+		}
+	}
 }
 
 // Diff returns changed cells between prev and next. A size change yields nil

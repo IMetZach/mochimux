@@ -547,6 +547,8 @@ func (s *Server) cmdRenameWindow(cl *peer, args []string) dispatchOut {
 		win.ManualName = true
 	}
 	got := win.Name
+	s.recomputeSizeLocked(sess)
+	s.relayoutLocked(sess)
 	s.mu.Unlock()
 	s.broadcastLayout(sess)
 	return ok(got)
@@ -891,6 +893,7 @@ func (s *Server) cmdSelectPane(cl *peer, args []string) dispatchOut {
 	if found {
 		win.Active = session.PaneID(next)
 		s.autoRenameLocked(win)
+		s.relayoutLocked(sess)
 	}
 	id := session.FormatPaneID(win.Active)
 	s.mu.Unlock()

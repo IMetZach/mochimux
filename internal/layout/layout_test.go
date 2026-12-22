@@ -210,6 +210,45 @@ func TestReservationTopAndSides(t *testing.T) {
 	}
 }
 
+func TestReservationForChromeFourPositions(t *testing.T) {
+	t.Parallel()
+	same := ReservationForChrome(Chrome{StatusPosition: "bottom", WindowsPosition: "bottom", ShowWindows: true})
+	if same != (Reservation{Bottom: 1}) {
+		t.Fatalf("same-side bottom = %+v", same)
+	}
+	opp := ReservationForChrome(Chrome{StatusPosition: "bottom", WindowsPosition: "top", ShowWindows: true})
+	if opp != (Reservation{Top: 1, Bottom: 1}) {
+		t.Fatalf("opposite top = %+v", opp)
+	}
+	if StatusRow("bottom", 24) != 23 {
+		t.Fatalf("status row = %d", StatusRow("bottom", 24))
+	}
+	if WindowsBarRow("bottom", "top", true, 24) != 0 {
+		t.Fatalf("windows bar row = %d", WindowsBarRow("bottom", "top", true, 24))
+	}
+	left := ReservationForChrome(Chrome{StatusPosition: "top", WindowsPosition: "left", ShowWindows: true, SidebarWidth: 10})
+	if left != (Reservation{Top: 1, Left: 10}) {
+		t.Fatalf("left sidebar = %+v", left)
+	}
+	area := left.Content(80, 24)
+	if area != (ContentRect{X: 10, Y: 1, Width: 70, Height: 23}) {
+		t.Fatalf("left content = %+v", area)
+	}
+	side := left.SidebarRect(80, 24, "left")
+	if side != (ContentRect{X: 0, Y: 1, Width: 10, Height: 23}) {
+		t.Fatalf("left sidebar rect = %+v", side)
+	}
+	right := ReservationForChrome(Chrome{StatusPosition: "bottom", WindowsPosition: "right", ShowWindows: true, SidebarWidth: 8})
+	rside := right.SidebarRect(80, 24, "right")
+	if rside != (ContentRect{X: 72, Y: 0, Width: 8, Height: 23}) {
+		t.Fatalf("right sidebar rect = %+v", rside)
+	}
+	hidden := ReservationForChrome(Chrome{StatusPosition: "bottom", WindowsPosition: "left", ShowWindows: false, SidebarWidth: 10})
+	if hidden != (Reservation{Bottom: 1}) {
+		t.Fatalf("hidden list reserved chrome: %+v", hidden)
+	}
+}
+
 func TestPlaceInOffsetsGeometry(t *testing.T) {
 	t.Parallel()
 	g, err := Compute(Leaf(0), 80, 23, DefaultOptions())

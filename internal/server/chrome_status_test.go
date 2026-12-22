@@ -77,7 +77,7 @@ func loadGlobalConfig(t *testing.T, line string) *config.File {
 	t.Helper()
 	body := string(config.DefaultBytes())
 	switch {
-	case strings.Contains(line, "status_position"):
+	case strings.Contains(line, "status_position") && !strings.Contains(line, "status_windows_position"):
 		body = strings.Replace(body, `status_position = "bottom"`, line, 1)
 	case strings.Contains(line, "pane_border_style"):
 		body = strings.Replace(body, `pane_border_style = "single"`, line, 1)
