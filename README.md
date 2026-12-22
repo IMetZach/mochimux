@@ -1,14 +1,64 @@
-# mochimux
+# MochiMux
 
-MochiMux is a client/server terminal multiplexer. One `mochimux` binary owns sessions, windows, panes, and ptys on the server. Clients attach, detach, and share the same view. Drawing goes through [Daifuku](https://github.com/IMetZach/daifuku).
+MochiMux is a pure Go, `CGO_ENABLED=0` client/server terminal multiplexer. One `mochimux` binary owns sessions, windows, panes, and ptys on the server. Clients attach, detach, and share the same view. Drawing goes through [Daifuku](https://github.com/IMetZach/daifuku). MochiMux is a standalone companion to the NuriNet suite.
 
-## Build
+The current version string is `0.1.0` (`mochimux -V`).
+
+## Features
+
+- Named sessions, stable window indices, and split panes with single-line borders
+- Vi copy mode with a server-side paste-buffer stack and OSC 52 clipboard writes
+- TOML configuration, a prefix-key table, and a status-line command prompt
+- Status bar with a clock, notification count, and tmux-style window list
+- Unix-socket notification queue addressed by `MOCHIMUX_NOTIFY_SOCKET`
+- Shared attach: two clients can view the same session; detach and reattach keep layout and scrollback
+
+Daifuku mouse tracking is opt-in (`WithMouse`). MochiMux opens the client screen without that option, so mouse events stay off. There is no theme key in the TOML parser.
+
+## Requirements
+
+- Go 1.27 (`go.mod` is `go 1.27` with no patch version and no `toolchain` line)
+- A Unix host with ptys (`/dev/ptmx`)
+- `GOTOOLCHAIN=local` so the local Go 1.27 toolchain is used
+
+Builds do not use cgo.
+
+## Install
 
 ```bash
+GOTOOLCHAIN=local CGO_ENABLED=0 go install github.com/IMetZach/mochimux/cmd/mochimux@latest
+```
+
+From a checkout:
+
+```bash
+GOTOOLCHAIN=local CGO_ENABLED=0 go install ./cmd/mochimux
+```
+
+That places `mochimux` in `$(go env GOPATH)/bin` (or `GOBIN` when set).
+
+## Build from a checkout
+
+Offline, cgo-free build:
+
+```bash
+git clone https://github.com/IMetZach/mochimux.git
+cd mochimux
 GOTOOLCHAIN=local CGO_ENABLED=0 go build -o mochimux ./cmd/mochimux
 ```
 
-The module is `go 1.27` with no `toolchain` line. Builds are offline (`GOTOOLCHAIN=local`) and do not use cgo.
+After modules are already in the cache:
+
+```bash
+GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 go build ./...
+```
+
+Tests:
+
+```bash
+GOTOOLCHAIN=local CGO_ENABLED=0 go test ./...
+GOTOOLCHAIN=local go test -race ./...
+```
 
 ## Start, attach, detach, stop
 
@@ -22,11 +72,82 @@ The module is `go 1.27` with no `toolchain` line. Builds are offline (`GOTOOLCHA
 ./mochimux kill-server      # stop the server and remove the socket
 ```
 
-`mochimux -h` lists `attach`, `new-session`, `ls`, `kill-server`, and `-S`. `mochimux -V` prints a non-empty version.
+Bare `mochimux` starts a server when none is running, creates session `0` when the server has none, and attaches to the most recently used session. `attach` requires a live server.
 
 Detach with **C-a d**, **Ctrl-\\**, or `SIGUSR1` to the client. Detach, last-pane exit, server shutdown, `SIGINT`, `SIGTERM`, and a client panic all restore the outer terminal (cooked mode, visible cursor, leave the alternate screen). The Daifuku screen is closed before the client process exits.
 
-`kill-server` with no server prints an error that names the socket path. A stale socket whose process is gone is removed on the next start. Restarting the server does **not** restore sessions.
+`kill-server` with no server prints an error that names the socket path. A stale socket whose process is gone is removed on the next start. Restarting the server does **not** restore sessions. The server exits when the last session is destroyed.
+
+Window indices are stable: killing a window does not renumber the others. Pane ids are `%0`, `%1`, … and are never reused for the life of the server.
+
+## CLI
+
+Global flags may appear before the subcommand:
+
+| Flag | Meaning |
+| --- | --- |
+| `-S socket` | Unix socket path. Default: `$XDG_RUNTIME_DIR/mochimux-<uid>/default`, or `/tmp/mochimux-<uid>/default` |
+| `-f config` | TOML config path |
+| `-h`, `--help`, `help` | Print usage |
+| `-V`, `--version`, `version` | Print `mochimux <version>` |
+| `--tcp`, `-H host:port` | Parsed, then refused. TCP transport is disabled |
+
+Subcommands:
+
+| Command | Aliases / flags | Behavior |
+| --- | --- | --- |
+| *(none)* | | Start a server if needed and attach |
+| `attach` | `attach-session`, `-t session` | Attach to a live session |
+| `new-session` | `new`, `-d`, `-s name` | Create a session; `-d` leaves it detached and prints the name |
+| `ls` | `list-sessions` | List sessions |
+| `kill-server` | | Stop the server |
+| `notify` | `-title` / `--title`, optional body | Write one notification to the notify socket |
+| `server` | `-D` | Run the server; `-D` stays in the foreground |
+| multiplexer commands | see below | Send one command to a live server |
+
+Any inventory command can also be run from the shell against a live server, for example `mochimux split-window -h` or `mochimux source-file ~/.config/mochimux/config.toml`.
+
+### Multiplexer commands
+
+These names are accepted by the CLI, the command prompt, and `[keybindings]`:
+
+| Command | Flags | Notes |
+| --- | --- | --- |
+| `detach-client` | | Detach the attached client |
+| `new-session` | `-s name` | Create a session |
+| `attach-session` | `-t target` | Resolve a session |
+| `kill-session` | `-t target` | Destroy a session |
+| `rename-session` | `-t target`, new name | Rename a session |
+| `list-sessions` | | Same listing as `ls` |
+| `choose-tree` | optional target | List sessions and windows, or select a target |
+| `has-session` | | Succeeds when at least one session exists |
+| `new-window` | `-t target`, `-n name` | Create a window; `-n` sets a manual name |
+| `next-window` / `previous-window` | `-t target` | Step through window indices |
+| `last-window` | `-t target` | Switch to the previously selected window |
+| `kill-window` | `-t target` | Destroy a window and its panes |
+| `rename-window` | `-t target`, `-n name` or a name | Empty name restores automatic rename |
+| `choose-window` | optional index or target | List windows, or select one |
+| `split-window` | `-h` or `-v`, `-t target` | Default split is vertical (`-v`). `-h` splits left/right |
+| `kill-pane` | `-t target` | Destroy a pane |
+| `break-pane` | `-t target` | Move a pane into a new window |
+| `join-pane` | `-s %N`, `-t target` | Move pane `%N` into the target window |
+| `resize-pane` | `-Z`, `-t target` | Toggle zoom. Other resize directions are not implemented |
+| `select-pane` | `-L` `-R` `-U` `-D`, `-t target` | Move by direction, or select a target (`:.+` cycles) |
+| `display-panes` | `-t target` | List panes in the window |
+| `list-layout` | `-t target` | Dump session size, window, and pane geometry |
+| `copy-mode` | | Enter vi copy mode on the attached client |
+| `paste-buffer` | `-t target` | Paste the newest buffer into a pane |
+| `list-buffers` | | List the paste-buffer stack |
+| `play-notifications` | | Play the oldest queued notification |
+| `clear-notifications` | | Drop the queue and the count |
+| `list-notifications` | | Print the queue |
+| `command-prompt` | | Open the status-line prompt on an attached client |
+| `list-keys` | | Show the prefix and bound keys |
+| `source-file` | path | Reload a TOML file without restarting |
+| `show-messages` | | Show the server message log |
+| `clock-mode` | | Show a clock overlay; any key dismisses it |
+
+Targets use a tmux-style subset: `%N`, `:.`, `:.+`, `:.-`, `session`, `session:`, `session:N`, `session:N.M`, and `:N`.
 
 ## Socket
 
@@ -36,7 +157,7 @@ The default carrier is a Unix socket. The directory is mode `0700` (`$XDG_RUNTIM
 ./mochimux -S /tmp/mm.sock
 ```
 
-`--tcp` and `-H` are parsed and refused. There is no TCP listener and no remote attach.
+A custom `-S /path/to/name` places the notify socket at `/path/to/notify`.
 
 ## Config
 
@@ -47,15 +168,82 @@ Search order:
 3. `$XDG_CONFIG_HOME/mochimux/config.toml`
 4. `$HOME/.config/mochimux/config.toml`
 
-The first run writes that file only when it is missing. The generated file lists every command. `config.example.toml` at the repo root is the same skeleton.
-
-Sections: `[global]`, `[session]`, `[window]`, `[pane]`, `[notifications]`, `[keybindings]`. See [docs/config.md](docs/config.md).
+The first run writes that file only when it is missing. The generated file lists every command. `config.example.toml` at the repo root is the same skeleton (`internal/config/default.toml` is the embedded copy). A later start leaves an existing file alone.
 
 `C-a :` opens a status-line command prompt. `source-file` reloads a TOML file without restarting. `C-a ?` lists keys.
 
+Unknown sections and unknown keys are errors. See also [docs/config.md](docs/config.md).
+
+### `[global]`
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `prefix` | `C-a` | A key name such as `C-a`, `M-a`, `F1`, `Left`, or a single character |
+| `status_position` | `bottom` | Only `bottom` |
+| `status_align` | `right` | `left`, `center`, or `right` |
+| `status_format` | `#{time}  [#{notification_count}]` | Format string; see tokens below |
+| `status_windows` | `true` | Draw the window list on the left of the status row |
+| `status_window_format` | `#{window_index}:#{window_name}#{window_flags}` | Inactive window entry |
+| `status_window_current_format` | `#{window_index}:#{window_name}#{window_flags}` | Current window entry |
+| `pane_border` | `true` | `true` or `false` |
+| `pane_border_style` | `single` | Only `single` |
+| `history_limit` | `1000` | Integer `>= 1` |
+| `copy_mode_keys` | `vi` | Only `vi` |
+| `clipboard_method` | `osc52` | Only `osc52` |
+
+Status format tokens: `#{time}`, `#{notification_count}`, `#{session_name}`, `#{window_index}`, `#{window_name}`, `#{window_flags}`, `#{window_list}`, `#{pane_id}`. Unknown tokens expand to empty. `#{time}` is local `15:04`. `#{window_flags}` is `*` for the current window and `-` for the last window. When `status_format` contains `#{window_list}`, the separate left-side list is omitted.
+
+### `[notifications]`
+
+| Key | Default | Accepted values |
+| --- | --- | --- |
+| `mode` | `manual` | `auto` or `manual` |
+| `size` | `medium` | `small` (25%), `medium` (30%), `large` (50%) |
+| `duration` | `5s` | Go duration, `>= 0` |
+| `max_queue` | `50` | Integer `>= 1` |
+| `format` | `#{title}: #{body}` | `#{title}` and `#{body}` |
+
+### `[session]`
+
+| Key | Default |
+| --- | --- |
+| `default-command` | empty (interactive shell) |
+| `default-shell` | empty (`$SHELL`, otherwise `/bin/sh`) |
+
+When `default-command` is set, the pane runs `default-shell -c default-command`. That process still receives the six `MOCHIMUX*` variables. `MOCHIMUX_PANE_PID` is the shell that owns the pty.
+
+### `[window]`
+
+| Key | Default |
+| --- | --- |
+| `automatic-rename` | `true` |
+
+When automatic rename is on, a window name follows the active pane title (OSC 0 / OSC 2), or the foreground command name when the title is empty, unless the window was given a manual name.
+
+### `[pane]`
+
+| Key | Default |
+| --- | --- |
+| `remain-on-exit` | `false` |
+
+With the default, a pane whose process exits is removed. With `remain-on-exit = true`, the pane stays marked dead. Dead panes are not respawned.
+
+### `[keybindings]`
+
+Every inventory command is listed in the generated file. A commented line is unbound. An active line maps a key, pressed after the prefix, to a command. Duplicate keys are rejected. An empty key is rejected.
+
+```toml
+[keybindings]
+detach-client = "d"
+"split-window -h" = "%"
+# play-notifications = "N"
+```
+
 ## Keys
 
-The prefix is **C-a**. Defaults match `config.example.toml`.
+The prefix is **C-a**. After the prefix, MochiMux waits one second for the next key. Escape cancels. Pressing the prefix twice sends the prefix through to the pane (`send-prefix`).
+
+Defaults match `config.example.toml`:
 
 | Key | Command |
 | --- | --- |
@@ -69,34 +257,47 @@ The prefix is **C-a**. Defaults match `config.example.toml`.
 | `"` | `split-window -v` |
 | `x` | `kill-pane` |
 | `z` | `resize-pane -Z` |
-| arrows | `select-pane` |
+| arrows | `select-pane` (`-L` `-R` `-U` `-D`) |
 | `o` | `select-pane -t :.+` |
 | `[` | `copy-mode` |
 | `]` | `paste-buffer` |
 | `:` | `command-prompt` |
 | `?` | `list-keys` |
 
-Unbound commands (including `play-notifications`, `clear-notifications`, `list-notifications`, `break-pane`, `join-pane`, `list-buffers`) stay in the generated file so you can bind them. Run an unbound command from the prompt, for example `play-notifications`.
-
-Window indices are stable. Killing the last session exits the server.
+Unbound commands stay in the generated file so you can bind them. Suggested keys that remain commented include `rename-window` (`,`), `last-window` (`l`), `break-pane` (`!`), `display-panes` (`q`), and `play-notifications` (`N`). Run an unbound command from the prompt, for example `play-notifications`.
 
 ## Layout and status
 
-Borders are on and single-line, including after zoom and resize. The status line is the bottom row, right-aligned. The default format is `#{time}  [#{notification_count}]`. `#{time}` is local `15:04` and updates while a client is attached.
+Borders are on and single-line by default, including after zoom and resize. `pane_border = false` removes the divider and gives those cells to pane content. The status line is the bottom row. Default alignment is right; `status_align` may also be `left` or `center`. The default format is `#{time}  [#{notification_count}]`. `#{time}` updates while a client is attached.
 
-The left of the status row lists the session windows as `index:name`, with `*` on the current window and `-` on the last window. The current entry is bold reverse. When the list does not fit, it windows around the current entry and marks hidden windows with `<` and `>`. The list yields to a playing notification region on the left and never overwrites the right-aligned clock. Set `status_windows = false` to hide it.
+The left of the status row lists the session windows as `index:name`, with `*` on the current window and `-` on the last window. The current entry is bold reverse. When the list does not fit, it windows around the current entry and marks hidden windows with `<` and `>`. The list yields to a playing notification region on the left and never overwrites the aligned clock. Set `status_windows = false` to hide it.
 
-A client larger than the session draws the session at the origin and fills the remainder with a dotted cell. The status line stays on that client's bottom row. Two clients share one session; the session size follows the smaller client. Detach and reattach keep layout and scrollback.
+A client larger than the session draws the session at the origin and fills the remainder with a dotted cell. The status line stays on that client's bottom row. Two clients share one session; the session size follows the smaller client after reserving the status row. Detach and reattach keep layout and scrollback. Input from any attached client goes to the session's active pane.
 
 ## Copy mode
 
-Each pane keeps 1000 lines of scrollback (`history_limit`). **C-a [** enters vi copy mode for that client only. `h j k l w b 0 $ g G` and `C-u C-d C-b C-f` move. `v` and `V` select. `y` yanks and leaves copy mode. `q` or Escape leaves without yanking. The status line shows a copy indicator while copy mode is active and returns to the configured format when it ends.
+Each pane keeps 1000 lines of scrollback (`history_limit`). **C-a [** enters vi copy mode for that client only. Other attached clients can keep typing into the live pty.
 
-**C-a ]** pastes the newest buffer. Bracketed paste is wrapped when the pane asked for it. Buffers are a server-side stack of the last 10 yanks. A yank also writes OSC 52 (`ESC ] 52 ; c ; <base64> BEL`) to that client's outer terminal, capped at 100 KiB. MochiMux does not run `xclip`, `wl-copy`, or `pbcopy`.
+| Key | Action |
+| --- | --- |
+| `h` `j` `k` `l` | Move left, down, up, right |
+| `w` `b` | Next / previous word |
+| `0` `$` | Start / end of line |
+| `g` `G` | Top / bottom of the document |
+| `C-u` `C-d` | Half page up / down |
+| `C-b` `C-f` | Page up / down |
+| `v` | Character selection |
+| `V` | Line selection |
+| `y` | Yank and leave copy mode |
+| `q`, Escape | Leave without yanking |
+
+Search (`/` and `?`) is not implemented. A yank with no selection copies the current logical line. The status line shows a copy indicator while copy mode is active.
+
+**C-a ]** pastes the newest buffer. Bracketed paste is wrapped when the pane asked for it. Buffers are a server-side stack of the last 10 yanks and survive detach. A yank also writes OSC 52 (`ESC ] 52 ; c ; <base64> BEL`) to that client's outer terminal, capped at 100 KiB. MochiMux does not run `xclip`, `wl-copy`, or `pbcopy`.
 
 ## Notifications
 
-The server keeps a queue that survives detach. There are no pop-ups. Default mode is `manual`: arrivals bump `#{notification_count}` until `play-notifications`. `mode = "auto"` plays as messages arrive. The region is on the left of the status row at 25% / 30% / 50% (`small` / `medium` / `large`). Default size is `medium`. `clear-notifications` drops the queue and the count.
+The server keeps a queue that survives detach. There are no pop-ups. Default mode is `manual`: arrivals bump `#{notification_count}` until `play-notifications`. `mode = "auto"` plays as messages arrive. The region is on the left of the status row at 25% / 30% / 50% (`small` / `medium` / `large`). Default size is `medium`. Long text marquees. `clear-notifications` drops the queue and the count. `#{notification_count}` includes the item currently on screen.
 
 Every pane sees `MOCHIMUX_NOTIFY_SOCKET`, the absolute path of the notify Unix socket (mode `0600`) next to the client socket. Programs inside a pane write to that socket. The parser stores text; it does not execute payloads. See [docs/notify.md](docs/notify.md).
 
@@ -104,6 +305,31 @@ Every pane sees `MOCHIMUX_NOTIFY_SOCKET`, the absolute path of the notify Unix s
 ./mochimux notify -title Build ok
 echo '{"title":"Build","body":"ok"}' | nc -U "$MOCHIMUX_NOTIFY_SOCKET"
 ```
+
+### Notify socket protocol
+
+Default paths:
+
+```text
+$XDG_RUNTIME_DIR/mochimux-<uid>/default    # clients
+$XDG_RUNTIME_DIR/mochimux-<uid>/notify     # notifications
+```
+
+One connection may carry one message or several newline-delimited messages. The payload must be non-empty and at most 8 KiB. The server applies a 2 second read deadline.
+
+JSON object (a trailing newline is optional when it is the only message):
+
+```json
+{"title":"Build","body":"ok"}
+```
+
+A line that is not a JSON object is a plain-text body with an empty title:
+
+```bash
+echo hello | nc -U "$MOCHIMUX_NOTIFY_SOCKET"
+```
+
+Empty objects and empty lines are rejected. Invalid JSON that starts with `{` is kept as plain text. With no arguments, `mochimux notify` reads one payload from stdin and writes it to the notify socket.
 
 ## Pane environment
 
@@ -118,16 +344,52 @@ Each new pane process gets:
 | `MOCHIMUX_PANE_PID` | PID of the pane child (the shell or `default-command` process that owns the pty) |
 | `MOCHIMUX_NOTIFY_SOCKET` | Absolute notify-socket path |
 
-These override any inherited `MOCHIMUX_*` values. They are set on the pane process only, not on the client. Existing panes keep the environment they were born with. `break-pane` and `join-pane` move a live process and do not refresh its environment. A later `new-window`, `split-window`, or `new-session` gets the ids that are current at spawn. `default-shell` and `default-command` use the same helper.
+These override any inherited `MOCHIMUX_*` values. They are set on the pane process only, not on the client. Existing panes keep the environment they were born with. `break-pane` and `join-pane` move a live process and do not refresh its environment. A later `new-window`, `split-window`, or `new-session` gets the ids that are current at spawn.
 
 ```bash
 echo "$MOCHIMUX $MOCHIMUX_PANE $MOCHIMUX_NOTIFY_SOCKET"
 ```
 
-## Not in v1
+## Repository layout
+
+| Path | Role |
+| --- | --- |
+| `cmd/mochimux` | Binary entry point |
+| `internal/cli` | Argv parsing and subcommands |
+| `internal/client` | Attach loop, Daifuku presenter, OSC 52 |
+| `internal/server` | Sessions, ptys, dispatch, notify listener |
+| `internal/config` | TOML load, validation, first-run file |
+| `internal/protocol` | Client/server messages |
+| `config.example.toml` | Documented config skeleton |
+| `docs/config.md` | Config reference |
+| `docs/notify.md` | Notify socket reference |
+| `phases/` | Implementation phase notes |
+
+## Not in this release
 
 - Session resurrection after the server exits or crashes
 - TCP or remote attach (flags are parsed and refused)
 - Plugins or a scripting language beyond the TOML config and `source-file`
 - Image, sixel, or kitty graphics passthrough (the client opens Daifuku with graphics disabled)
+- Mouse-driven select, resize, or copy (the client does not enable Daifuku mouse tracking)
+- Theme configuration
 - A built-in file browser or other embedded apps
+- Copy-mode search
+- Pane resize other than zoom (`resize-pane -Z`)
+
+## License
+
+MochiMux is released under the [MIT License](LICENSE).
+
+Direct and indirect module dependencies are permissively licensed:
+
+| Module | License |
+| --- | --- |
+| `github.com/IMetZach/daifuku` | MIT |
+| `github.com/BurntSushi/toml` | MIT |
+| `github.com/creack/pty` | MIT |
+| `github.com/rivo/uniseg` | MIT |
+| `golang.org/x/sys` | BSD-3-Clause |
+| `golang.org/x/term` | BSD-3-Clause |
+
+Daifuku itself also requires `golang.org/x/image` (BSD-3-Clause) for its widgets package. MochiMux imports only the core Daifuku module.
