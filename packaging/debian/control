@@ -1,0 +1,15 @@
+Source: mochimux
+Section: utils
+Priority: optional
+Maintainer: Zach <mochimux@localhost>
+Build-Depends: debhelper-compat (= 13), golang-go
+Standards-Version: 4.6.2
+Homepage: https://github.com/IMetZach/mochimux
+Rules-Requires-Root: no
+
+Package: mochimux
+Architecture: amd64 arm64 armhf
+Depends: ${misc:Depends}
+Description: Client/server terminal multiplexer
+ MochiMux is a pure Go client/server terminal multiplexer. One binary owns
+ sessions, windows, panes, and ptys. Part of the NuriNet suite.

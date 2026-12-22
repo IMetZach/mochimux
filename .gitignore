@@ -7,6 +7,10 @@
 *.dll
 *.so
 *.dylib
+/mochimux
+/cmd/mochimux/mochimux
+/bin/
+/dist/
 
 # Test binary, built with `go test -c`
 *.test

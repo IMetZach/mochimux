@@ -2,7 +2,7 @@
 
 MochiMux is a pure Go, `CGO_ENABLED=0` client/server terminal multiplexer. One `mochimux` binary owns sessions, windows, panes, and ptys on the server. Clients attach, detach, and share the same view. Drawing goes through [Daifuku](https://github.com/IMetZach/daifuku). MochiMux is a standalone companion to the NuriNet suite.
 
-The current version string is `0.1.0` (`mochimux -V`).
+The current version string is `0.1.0` (`mochimux -V`). Version, commit, and build date are stamped into the binary with `-ldflags`. See [BUILD.md](BUILD.md).
 
 ## Features
 
@@ -25,9 +25,45 @@ Builds do not use cgo.
 
 ## Install
 
+Packaging ships a static `CGO_ENABLED=0` binary for Homebrew (macOS 13+, `arm64` and `amd64`), RPM (Fedora and openSUSE, `x86_64`), and `.deb` (Debian and Ubuntu, plus Raspberry Pi OS `amd64` / `arm64` / `armhf`). See [BUILD.md](BUILD.md).
+
+### Homebrew
+
+Until a NuriNet tap is published, install the formula from a checkout through a temporary local tap. Homebrew rejects a path such as `./packaging/homebrew/mochimux.rb` as an invalid tap name.
+
+```bash
+brew tap-new --no-git local/mochimux
+cp packaging/homebrew/mochimux.rb "$(brew --repository local/mochimux)/Formula/mochimux.rb"
+brew install --build-from-source --HEAD local/mochimux/mochimux
+```
+
+A tagged release attaches `mochimux-<version>-darwin-arm64.tar.gz`, `mochimux-<version>-darwin-amd64.tar.gz`, and a generated `mochimux.rb`. Those filenames and the formula `version` use the tag without a leading `v`.
+
+### RPM (Fedora / openSUSE)
+
+```bash
+sudo dnf install ./mochimux-*.x86_64.rpm
+sudo zypper install ./mochimux-*.x86_64.rpm
+```
+
+One static RPM serves both distributions. The package declares no library dependencies.
+
+### .deb (Debian / Ubuntu)
+
+```bash
+sudo apt install ./mochimux_*_amd64.deb
+# Raspberry Pi OS: mochimux_*_arm64.deb or mochimux_*_armhf.deb
+```
+
+`armhf` is built with `GOARM=6`.
+
+### go install
+
 ```bash
 GOTOOLCHAIN=local CGO_ENABLED=0 go install github.com/IMetZach/mochimux/cmd/mochimux@latest
 ```
+
+`go install` does not stamp `-ldflags`. The binary then reads `VERSION` when that file is beside it or in a parent directory, and otherwise reports `unknown` plus any VCS data from the Go build info.
 
 From a checkout:
 
@@ -47,6 +83,8 @@ cd mochimux
 GOTOOLCHAIN=local CGO_ENABLED=0 go build -o mochimux ./cmd/mochimux
 ```
 
+`make build` stamps `VERSION` and writes `bin/mochimux`.
+
 After modules are already in the cache:
 
 ```bash
@@ -58,6 +96,7 @@ Tests:
 ```bash
 GOTOOLCHAIN=local CGO_ENABLED=0 go test ./...
 GOTOOLCHAIN=local go test -race ./...
+make package-dry-run
 ```
 
 ## Start, attach, detach, stop
@@ -363,6 +402,9 @@ echo "$MOCHIMUX $MOCHIMUX_PANE $MOCHIMUX_NOTIFY_SOCKET"
 | `config.example.toml` | Documented config skeleton |
 | `docs/config.md` | Config reference |
 | `docs/notify.md` | Notify socket reference |
+| `BUILD.md` | Build, stamp, and package notes |
+| `packaging/` | Homebrew formula, Debian files, RPM spec, nFPM metadata |
+| `scripts/package.sh` | Cross-build and package helper |
 | `phases/` | Implementation phase notes |
 
 ## Not in this release

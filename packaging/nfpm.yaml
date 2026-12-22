@@ -1,0 +1,28 @@
+# Copyright (c) 2026 Zach
+# SPDX-License-Identifier: MIT
+#
+# nFPM metadata for .deb and RPM. scripts/package.sh fills VERSION,
+# ARCH, and the staged root. License is MIT. The binary is static
+# (CGO_ENABLED=0) so the packages declare no library dependencies.
+
+name: mochimux
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${NFPM_VERSION}
+release: 1
+section: utils
+priority: optional
+maintainer: Zach <mochimux@localhost>
+description: Client/server terminal multiplexer
+vendor: NuriNet
+homepage: https://github.com/IMetZach/mochimux
+license: MIT
+contents:
+  - src: ${NFPM_ROOT}/usr/bin/mochimux
+    dst: /usr/bin/mochimux
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: /usr/share/licenses/mochimux/LICENSE
+  - src: README.md
+    dst: /usr/share/doc/mochimux/README.md
