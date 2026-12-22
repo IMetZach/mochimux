@@ -20,6 +20,7 @@ var defaultTOML []byte
 
 // Render is the drawing subset of the example config.
 type Render struct {
+	Theme                     string
 	StatusPosition            string
 	StatusAlign               string
 	StatusFormat              string
@@ -37,14 +38,18 @@ const (
 	DefaultStatusWindowFormat = "#{window_index}:#{window_name}#{window_flags}"
 	// DefaultStatusWindowCurrentFormat is the current window-list entry.
 	DefaultStatusWindowCurrentFormat = "#{window_index}:#{window_name}#{window_flags}"
-	// DefaultStatusPosition is the only v1 position.
+	// DefaultStatusPosition is the backward-compatible status row.
 	DefaultStatusPosition = "bottom"
 	// DefaultStatusAlign is the v1 required alignment.
 	DefaultStatusAlign = "right"
-	// DefaultPaneBorderStyle is the only v1 border glyph set.
+	// DefaultPaneBorderStyle is the default border glyph set.
 	DefaultPaneBorderStyle = "single"
+	// DefaultTheme is the Tokyo Night status-bar palette.
+	DefaultTheme = "tokyo-night"
 	// TimeLayout is the #{time} clock format (24-hour HH:MM).
 	TimeLayout = "15:04"
+	// DateLayout is the status-bar calendar date.
+	DateLayout = "2006-01-02"
 
 	DefaultPrefix          = "C-a"
 	DefaultHistoryLimit    = 1000
@@ -63,6 +68,7 @@ const (
 // DefaultRender returns the example-config drawing defaults.
 func DefaultRender() Render {
 	return Render{
+		Theme:                     DefaultTheme,
 		StatusPosition:            DefaultStatusPosition,
 		StatusAlign:               DefaultStatusAlign,
 		StatusFormat:              DefaultStatusFormat,
@@ -72,6 +78,13 @@ func DefaultRender() Render {
 		PaneBorder:                true,
 		PaneBorderStyle:           DefaultPaneBorderStyle,
 	}
+}
+
+// BordersEnabled reports whether split borders occupy a layout slot and
+// paint glyphs. pane_border = false or pane_border_style = "none" both
+// give those cells to pane content.
+func (r Render) BordersEnabled() bool {
+	return r.PaneBorder && r.PaneBorderStyle != "none"
 }
 
 // Normalize fills empty fields and clamps unknown values to the v1 defaults.
@@ -87,7 +100,9 @@ func (r Render) Normalize() Render {
 	if r.StatusWindowCurrentFormat == "" {
 		r.StatusWindowCurrentFormat = d.StatusWindowCurrentFormat
 	}
-	if r.StatusPosition != "bottom" {
+	switch r.StatusPosition {
+	case "top", "bottom":
+	default:
 		r.StatusPosition = d.StatusPosition
 	}
 	switch r.StatusAlign {
@@ -95,8 +110,15 @@ func (r Render) Normalize() Render {
 	default:
 		r.StatusAlign = d.StatusAlign
 	}
-	if r.PaneBorderStyle != "single" {
+	switch r.PaneBorderStyle {
+	case "single", "none":
+	default:
 		r.PaneBorderStyle = d.PaneBorderStyle
+	}
+	switch r.Theme {
+	case "tokyo-night", "tokyo-night-storm", "tokyo-night-light":
+	default:
+		r.Theme = d.Theme
 	}
 	return r
 }
@@ -104,6 +126,7 @@ func (r Render) Normalize() Render {
 // Global is the [global] section.
 type Global struct {
 	Prefix                    string `toml:"prefix"`
+	Theme                     string `toml:"theme"`
 	StatusPosition            string `toml:"status_position"`
 	StatusAlign               string `toml:"status_align"`
 	StatusFormat              string `toml:"status_format"`
@@ -148,6 +171,7 @@ type File struct {
 
 	Prefix                    string
 	PrefixKey                 keys.Key
+	Theme                     string
 	StatusPosition            string
 	StatusAlign               string
 	StatusFormat              string
@@ -204,6 +228,7 @@ func (f *File) Render() Render {
 		return DefaultRender()
 	}
 	return Render{
+		Theme:                     f.Theme,
 		StatusPosition:            f.StatusPosition,
 		StatusAlign:               f.StatusAlign,
 		StatusFormat:              f.StatusFormat,
@@ -266,6 +291,7 @@ func validate(raw rawFile, path string) (*File, error) {
 	f := &File{
 		Path:                      path,
 		Prefix:                    DefaultPrefix,
+		Theme:                     DefaultTheme,
 		StatusPosition:            DefaultStatusPosition,
 		StatusAlign:               DefaultStatusAlign,
 		StatusFormat:              DefaultStatusFormat,
@@ -297,9 +323,17 @@ func validate(raw rawFile, path string) (*File, error) {
 	f.PrefixKey = pk
 	f.Prefix = pk.String()
 
+	if g.Theme != "" {
+		switch g.Theme {
+		case "tokyo-night", "tokyo-night-storm", "tokyo-night-light":
+			f.Theme = g.Theme
+		default:
+			return nil, fmt.Errorf("config %s: theme %q is not supported (want tokyo-night, tokyo-night-storm, or tokyo-night-light)", label, g.Theme)
+		}
+	}
 	if g.StatusPosition != "" {
-		if g.StatusPosition != "bottom" {
-			return nil, fmt.Errorf("config %s: status_position %q is not supported (v1 implements bottom)", label, g.StatusPosition)
+		if g.StatusPosition != "bottom" && g.StatusPosition != "top" {
+			return nil, fmt.Errorf("config %s: status_position %q is not supported (want top or bottom)", label, g.StatusPosition)
 		}
 		f.StatusPosition = g.StatusPosition
 	}
@@ -327,8 +361,8 @@ func validate(raw rawFile, path string) (*File, error) {
 		f.PaneBorder = *g.PaneBorder
 	}
 	if g.PaneBorderStyle != "" {
-		if g.PaneBorderStyle != "single" {
-			return nil, fmt.Errorf("config %s: pane_border_style %q is not supported (v1 implements single)", label, g.PaneBorderStyle)
+		if g.PaneBorderStyle != "single" && g.PaneBorderStyle != "none" {
+			return nil, fmt.Errorf("config %s: pane_border_style %q is not supported (want single or none)", label, g.PaneBorderStyle)
 		}
 		f.PaneBorderStyle = g.PaneBorderStyle
 	}

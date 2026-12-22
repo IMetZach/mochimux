@@ -182,16 +182,11 @@ func TestCompositorGoldenTwoPanes(t *testing.T) {
 	if !strings.Contains(statusRow, "09:08") || !strings.Contains(statusRow, "[0]") {
 		t.Fatalf("status = %q", statusRow)
 	}
-	last := -1
-	runes := []rune(grid.TextRow(rows - 1))
-	for i := len(runes) - 1; i >= 0; i-- {
-		if runes[i] != ' ' {
-			last = i
-			break
-		}
+	if !strings.Contains(statusRow, "2026-12-21") || !strings.HasPrefix(strings.TrimLeft(grid.TextRow(rows-1), " "), "0") {
+		t.Fatalf("status layout = %q", grid.TextRow(rows-1))
 	}
-	if last != cols-1 && last != cols-2 {
-		t.Fatalf("status last ink %d, want %d or %d", last, cols-2, cols-1)
+	if !statusRowFullWidth(grid, rows-1) {
+		t.Fatal("status bar is not full width")
 	}
 }
 
@@ -281,11 +276,14 @@ func TestNotificationRegionStaysOnStatusRow(t *testing.T) {
 		t.Fatalf("pane row covered: %q", grid.TextRow(0))
 	}
 	statusRow := grid.TextRow(rows - 1)
-	if !strings.HasPrefix(strings.TrimRight(statusRow, " "), "Build: ok") && !strings.HasPrefix(statusRow, "Build: ok") {
+	if !strings.Contains(statusRow, "Build: ok") {
 		t.Fatalf("notify region = %q", statusRow)
 	}
 	if !strings.Contains(statusRow, "[1]") {
 		t.Fatalf("count missing: %q", statusRow)
+	}
+	if strings.Index(statusRow, "Build: ok") < strings.Index(statusRow, "09:08") {
+		t.Fatalf("notification is not on the far right: %q", statusRow)
 	}
 	for y := 0; y < rows-1; y++ {
 		if strings.Contains(grid.TextRow(y), "Build: ok") {
@@ -300,8 +298,14 @@ func TestLetterboxStatusOnClientBottom(t *testing.T) {
 	for i := range session.Cells {
 		session.Cells[i] = blankProto()
 	}
-	out := Letterbox(session, 16, 8, "09:08  [0]", "right")
-	if out.Cols != 16 || out.Rows != 8 {
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	out := LetterboxStatus(session, 48, 8, StatusBar{
+		SessionID: "0",
+		Now:       now,
+		Hostname:  "testhost",
+		Context:   status.Context{Time: now, NotificationCount: 0, SessionName: "0"},
+	})
+	if out.Cols != 48 || out.Rows != 8 {
 		t.Fatalf("size %dx%d", out.Cols, out.Rows)
 	}
 	if out.At(12, 0).Rune != '·' {
@@ -315,9 +319,15 @@ func TestLetterboxStatusOnClientBottom(t *testing.T) {
 		t.Fatalf("status stayed on session bottom: %q", out.TextRow(3))
 	}
 
-	withNotify := LetterboxRegion(session, 16, 8, "09:08  [1]", "right", "Build: ok", 6)
+	withNotify := LetterboxStatus(session, 40, 8, StatusBar{
+		SessionID:  "0",
+		Now:        now,
+		Hostname:   "testhost",
+		NotifyText: "Build: ok",
+		Context:    status.Context{Time: now, NotificationCount: 1, SessionName: "0"},
+	})
 	bottom = withNotify.TextRow(7)
-	if !strings.HasPrefix(bottom, "Build:") {
+	if !strings.Contains(bottom, "Build: ok") {
 		t.Fatalf("letterbox notify = %q", bottom)
 	}
 	if !strings.Contains(bottom, "[1]") {
@@ -351,6 +361,9 @@ func TestCompositorWindowListSingleAndActive(t *testing.T) {
 	}
 	if !strings.Contains(row, "09:08") || !strings.Contains(row, "[0]") {
 		t.Fatalf("status text missing: %q", row)
+	}
+	if !strings.Contains(row, "2026-12-21") {
+		t.Fatalf("date missing: %q", row)
 	}
 	if !rowHasActiveAttr(grid, 23, "0:sh*") {
 		t.Fatal("active window is not highlighted")
@@ -470,7 +483,7 @@ func TestCompositorWindowListWithNotification(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := grid.TextRow(23)
-	if !strings.HasPrefix(row, "Build: ok") {
+	if !strings.Contains(row, "Build: ok") {
 		t.Fatalf("notify region = %q", row)
 	}
 	if !strings.Contains(row, "0:sh*") || !strings.Contains(row, "1:vim") {
@@ -479,8 +492,8 @@ func TestCompositorWindowListWithNotification(t *testing.T) {
 	if !strings.Contains(row, "[1]") {
 		t.Fatalf("count missing: %q", row)
 	}
-	if strings.Contains(row[:24], "0:sh") {
-		t.Fatalf("window list overlapped notify: %q", row)
+	if strings.Index(row, "Build: ok") < strings.Index(row, "0:sh*") {
+		t.Fatalf("notification is not on the far right: %q", row)
 	}
 }
 
@@ -490,11 +503,14 @@ func TestLetterboxWindowListOnClientBottom(t *testing.T) {
 	for i := range session.Cells {
 		session.Cells[i] = blankProto()
 	}
-	out := LetterboxStatus(session, 40, 8, StatusBar{
-		Text:        "09:08  [0]",
-		Align:       "right",
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	out := LetterboxStatus(session, 72, 8, StatusBar{
+		SessionID:   "0",
+		Now:         now,
+		Hostname:    "testhost",
 		Windows:     []status.Window{{Index: 0, Name: "sh", Active: true}, {Index: 1, Name: "vim"}},
 		ShowWindows: true,
+		Context:     status.Context{Time: now, NotificationCount: 0, SessionName: "0"},
 	})
 	bottom := out.TextRow(7)
 	if !strings.Contains(bottom, "0:sh*") || !strings.Contains(bottom, "1:vim") {
@@ -507,16 +523,17 @@ func TestLetterboxWindowListOnClientBottom(t *testing.T) {
 		t.Fatalf("window list stayed on session bottom: %q", out.TextRow(3))
 	}
 
-	withNotify := LetterboxStatus(session, 40, 8, StatusBar{
-		Text:        "09:08  [1]",
-		Align:       "right",
+	withNotify := LetterboxStatus(session, 56, 8, StatusBar{
+		SessionID:   "0",
+		Now:         now,
+		Hostname:    "testhost",
 		NotifyText:  "Build: ok",
-		NotifyWidth: 12,
 		Windows:     []status.Window{{Index: 0, Name: "sh", Active: true}},
 		ShowWindows: true,
+		Context:     status.Context{Time: now, NotificationCount: 1, SessionName: "0"},
 	})
 	bottom = withNotify.TextRow(7)
-	if !strings.HasPrefix(bottom, "Build: ok") {
+	if !strings.Contains(bottom, "Build: ok") {
 		t.Fatalf("letterbox notify = %q", bottom)
 	}
 	if !strings.Contains(bottom, "0:sh*") {
@@ -560,11 +577,201 @@ func rowHasActiveAttr(g Grid, y int, label string) bool {
 			r = ' '
 		}
 		if seen == idx {
-			return c.Attr&(1<<0) != 0 && c.Attr&(1<<5) != 0
+			bar := g.At(0, y)
+			return c.BG != bar.BG || (c.Attr&(1<<0) != 0 && c.BG.R+c.BG.G+c.BG.B != bar.BG.R+bar.BG.G+bar.BG.B)
 		}
 		seen += len(string(r))
 	}
 	return false
+}
+
+func statusRowFullWidth(g Grid, y int) bool {
+	if y < 0 || y >= g.Rows || g.Cols < 1 {
+		return false
+	}
+	bg := g.At(0, y).BG
+	if bg.Kind == 0 {
+		return false
+	}
+	for x := 0; x < g.Cols; x++ {
+		c := g.At(x, y)
+		if c.Width == 0 {
+			continue
+		}
+		if c.BG != bg && c.BG.R == bg.R && c.BG.G == bg.G && c.BG.B == bg.B {
+			continue
+		}
+		if c.BG.R == 0 && c.BG.G == 0 && c.BG.B == 0 && c.BG.Kind == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func TestStatusPositionTopAndBottom(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	paint := func(pos string) Grid {
+		t.Helper()
+		cfg := config.DefaultRender()
+		cfg.StatusPosition = pos
+		area := layout.ReservationFor(pos).Content(40, 8)
+		term := vt.New(area.Width, area.Height)
+		term.Feed([]byte("PANE"))
+		grid, err := c.Paint(Request{
+			Cols:        40,
+			Rows:        8,
+			ContentRows: area.Height,
+			Content:     area.Rect(),
+			Panes: []PaneView{{
+				ID:     0,
+				Rect:   layout.PlaceIn(layout.ZoomGeom(0, area.Width, area.Height), area).Leaves[0],
+				Term:   term,
+				Active: true,
+			}},
+			Cfg:      cfg,
+			Status:   status.Context{Time: now, NotificationCount: 0, SessionName: "work"},
+			Now:      now,
+			Hostname: "testhost",
+			Windows:  []status.Window{{Index: 0, Name: "sh", Active: true}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grid
+	}
+
+	bottom := paint("bottom")
+	if !strings.Contains(bottom.TextRow(0), "PANE") {
+		t.Fatalf("bottom pane row = %q", bottom.TextRow(0))
+	}
+	if strings.Contains(bottom.TextRow(0), "2026-12-21") {
+		t.Fatalf("status leaked onto content: %q", bottom.TextRow(0))
+	}
+	if !strings.Contains(bottom.TextRow(7), "work") || !strings.Contains(bottom.TextRow(7), "2026-12-21") {
+		t.Fatalf("bottom status = %q", bottom.TextRow(7))
+	}
+
+	top := paint("top")
+	if !strings.Contains(top.TextRow(0), "work") || !strings.Contains(top.TextRow(0), "09:08") {
+		t.Fatalf("top status = %q", top.TextRow(0))
+	}
+	if !strings.Contains(top.TextRow(1), "PANE") {
+		t.Fatalf("top pane row = %q", top.TextRow(1))
+	}
+	if strings.Contains(top.TextRow(7), "2026-12-21") {
+		t.Fatalf("top status stayed on bottom: %q", top.TextRow(7))
+	}
+	if top.CursorOn && top.CursorY < 1 {
+		t.Fatalf("top cursor on status row: %d", top.CursorY)
+	}
+}
+
+func TestThemedStatusBarLayout(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	cfg := config.DefaultRender()
+	grid, err := c.Paint(Request{
+		Cols:        80,
+		Rows:        24,
+		ContentRows: 23,
+		Cfg:         cfg,
+		Status:      status.Context{Time: now, NotificationCount: 2, SessionName: "alpha"},
+		Now:         now,
+		Hostname:    "testhost",
+		NotifyText:  "Build: ok",
+		Windows: []status.Window{
+			{Index: 0, Name: "sh", Active: true},
+			{Index: 1, Name: "vim"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := grid.TextRow(23)
+	for _, want := range []string{"alpha", "0:sh*", "1:vim", "2026-12-21", "09:08", "testhost", "Build: ok", "[2]"} {
+		if !strings.Contains(row, want) {
+			t.Fatalf("missing %q in %q", want, row)
+		}
+	}
+	if strings.Contains(row, "tokyo-night") {
+		t.Fatalf("theme name displayed: %q", row)
+	}
+	if strings.Index(row, "alpha") != 0 {
+		t.Fatalf("session ID is not at the left: %q", row)
+	}
+	if strings.Index(row, "Build: ok") < strings.Index(row, "testhost") {
+		t.Fatalf("notifications are not on the far right: %q", row)
+	}
+	if !statusRowFullWidth(grid, 23) {
+		t.Fatal("themed status bar is not full width")
+	}
+	if !rowHasActiveAttr(grid, 23, "0:sh*") {
+		t.Fatal("active window missing distinct highlight")
+	}
+	inactive := grid.At(0, 23)
+	_ = inactive
+}
+
+func TestPaneBorderStyleNoneOmitsGlyphs(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	root := layout.Leaf(0)
+	root, err = layout.Split(root, 0, 1, layout.SplitHorizontal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols, rows := 21, 6
+	contentCols, contentRows := layout.ContentSize(cols, rows)
+	opt := layout.Options{Borders: false, MinW: 2, MinH: 2}
+	geom, err := layout.Compute(root, contentCols, contentRows, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if geom.Leaves[0].W+geom.Leaves[1].W != contentCols {
+		t.Fatalf("none style did not grow content: %+v", geom.Leaves)
+	}
+	left := vt.New(geom.Leaves[0].W, geom.Leaves[0].H)
+	right := vt.New(geom.Leaves[1].W, geom.Leaves[1].H)
+	left.Feed([]byte("LEFT"))
+	right.Feed([]byte("RIGHT"))
+	cfg := config.DefaultRender()
+	cfg.PaneBorderStyle = "none"
+	grid, err := c.Paint(Request{
+		Cols:        cols,
+		Rows:        rows,
+		ContentRows: contentRows,
+		Panes: []PaneView{
+			{ID: 0, Rect: geom.Leaves[0], Term: left, Active: true},
+			{ID: 1, Rect: geom.Leaves[1], Term: right},
+		},
+		Borders: geom.Borders,
+		Active:  geom.Leaves[0],
+		Cfg:     cfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(grid.TextRow(0), "│") {
+		t.Fatalf("border glyph still drawn: %q", grid.TextRow(0))
+	}
+	if !strings.Contains(grid.TextRow(0), "LEFT") || !strings.Contains(grid.TextRow(0), "RIGHT") {
+		t.Fatalf("panes missing after none borders: %q", grid.TextRow(0))
+	}
 }
 
 func TestPaintOverrideDrawsCopyViewport(t *testing.T) {

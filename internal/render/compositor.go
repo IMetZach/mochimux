@@ -52,10 +52,11 @@ type PaneView struct {
 }
 
 // Request is one compositor frame at session size (client min, including
-// the reserved status row).
+// reserved chrome).
 type Request struct {
 	Cols, Rows  int
 	ContentRows int
+	Content     layout.Rect
 	Panes       []PaneView
 	Borders     []layout.Rect
 	Active      layout.Rect
@@ -63,13 +64,14 @@ type Request struct {
 	Status      status.Context
 	Now         time.Time
 	// NotifyText is the visible notification string. Empty leaves the
-	// region idle. NotifyWidth is the region width in cells on the status
-	// row; the plane never covers pane content.
+	// region idle. Notifications sit on the far right of the status row.
 	NotifyText  string
 	NotifyWidth int
-	// Windows is the current session's window list, drawn on the left of
-	// the status row after any notification inset.
-	Windows []status.Window
+	// Windows is the current session's window list, drawn in the middle of
+	// the status row when status_windows is enabled.
+	Windows  []status.Window
+	Hostname string
+	Copy     bool
 }
 
 // Grid is a painted cell grid.
@@ -209,9 +211,8 @@ func (c *Compositor) ensureScreen(cols, rows int) error {
 	c.cols, c.rows = cols, rows
 	c.border = scr.NewPlane(0, 0, cols, rows)
 	c.status = scr.NewPlane(0, rows-1, cols, 1)
-	// Notification plane is created now and left empty (Phase 05). It sits
-	// on the status row so a later region can occupy the left side without
-	// covering panes with a modal.
+	// Notification plane stays on the status row and is left empty; the
+	// status composer paints notification text on the far right.
 	c.notify = scr.NewPlane(0, rows-1, cols, 1)
 	if c.border != nil {
 		c.border.SetZ(zBorder)
@@ -321,22 +322,16 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 		}
 	}
 
+	content := contentArea(req, cols, rows)
 	if c.border != nil {
 		c.border.Clear()
-		if cfg.PaneBorder {
-			contentH := req.ContentRows
-			if contentH < 1 {
-				contentH = rows - layout.StatusRows
-			}
-			if contentH < 1 {
-				contentH = 1
-			}
-			mask := newMask(cols, contentH)
+		if cfg.BordersEnabled() {
+			mask := newMask(cols, rows)
 			MarkBorders(mask, req.Borders)
 			base := daifuku.Style{}
 			active := daifuku.Style{}.WithAttr(daifuku.Bold)
-			for y := 0; y < contentH; y++ {
-				for x := 0; x < cols; x++ {
+			for y := content.Y; y < content.Y+content.H && y < rows; y++ {
+				for x := content.X; x < content.X+content.W && x < cols; x++ {
 					if !mask.at(x, y) {
 						continue
 					}
@@ -359,56 +354,28 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 	stCtx.Windows = req.Windows
 	stCtx.WindowFormat = cfg.StatusWindowFormat
 	stCtx.WindowCurrentFormat = cfg.StatusWindowCurrentFormat
-	text := status.Expand(cfg.StatusFormat, stCtx)
+	if req.Hostname != "" {
+		stCtx.Hostname = req.Hostname
+	}
+	barY := layout.ReservationFor(cfg.StatusPosition).BarRow(rows)
+	pal := status.LookupPalette(cfg.Theme)
 	if c.status != nil {
 		c.status.Clear()
-		c.status.Move(0, rows-1)
+		c.status.Move(0, barY)
 		sw, _ := c.status.Size()
 		if sw != cols {
 			c.status.Resize(cols, 1)
 		}
-		inset := 0
-		if req.NotifyText != "" && req.NotifyWidth > 0 {
-			inset = req.NotifyWidth
-			if inset > cols {
-				inset = cols
-			}
-		}
-		row := status.Compose(status.ComposeOpts{
-			Width:         cols,
-			Text:          text,
-			Align:         cfg.StatusAlign,
-			LeftInset:     inset,
-			Windows:       req.Windows,
-			ShowWindows:   showWindowList(cfg),
-			WindowFormat:  cfg.StatusWindowFormat,
-			CurrentFormat: cfg.StatusWindowCurrentFormat,
-			Context:       stCtx,
-		})
-		paintStatusRow(c.status, row)
+		c.status.SetBase(pal.BarStyle())
+		row := composeBar(cols, cfg, req, stCtx, now)
+		paintStatusRow(c.status, row, pal)
 	}
 	if c.notify != nil {
 		c.notify.Clear()
-		nw := req.NotifyWidth
-		if nw < 1 || req.NotifyText == "" {
-			c.notify.Move(0, rows-1)
-			pw, _ := c.notify.Size()
-			if pw != cols {
-				c.notify.Resize(cols, 1)
-			}
-		} else {
-			if nw > cols {
-				nw = cols
-			}
-			c.notify.Move(0, rows-1)
-			pw, ph := c.notify.Size()
-			if pw != nw || ph != 1 {
-				c.notify.Resize(nw, 1)
-			}
-			for x := 0; x < nw; x++ {
-				c.notify.SetCell(x, 0, ' ', daifuku.Style{})
-			}
-			c.notify.SetString(0, 0, req.NotifyText, daifuku.Style{})
+		c.notify.Move(0, barY)
+		pw, _ := c.notify.Size()
+		if pw != cols {
+			c.notify.Resize(cols, 1)
 		}
 	}
 
@@ -425,12 +392,7 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 			grid.CursorX = v.Rect.X + v.CopyX
 			grid.CursorY = v.Rect.Y + v.CopyY
 			grid.CursorOn = true
-			if grid.CursorX >= cols {
-				grid.CursorX = cols - 1
-			}
-			if grid.CursorY >= req.ContentRows && req.ContentRows > 0 {
-				grid.CursorY = req.ContentRows - 1
-			}
+			grid.CursorX, grid.CursorY = clampCursor(content, grid.CursorX, grid.CursorY, cols, rows)
 			break
 		}
 		if !v.Active || v.Term == nil {
@@ -440,12 +402,7 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 		grid.CursorX = v.Rect.X + cx
 		grid.CursorY = v.Rect.Y + cy
 		grid.CursorOn = vis
-		if grid.CursorX >= cols {
-			grid.CursorX = cols - 1
-		}
-		if grid.CursorY >= req.ContentRows && req.ContentRows > 0 {
-			grid.CursorY = req.ContentRows - 1
-		}
+		grid.CursorX, grid.CursorY = clampCursor(content, grid.CursorX, grid.CursorY, cols, rows)
 	}
 	return grid, nil
 }
@@ -454,11 +411,44 @@ func showWindowList(cfg config.Render) bool {
 	return cfg.StatusWindows && !strings.Contains(cfg.StatusFormat, "#{window_list}")
 }
 
-func activeWindowStyle() daifuku.Style {
-	return daifuku.Style{}.WithAttr(daifuku.Bold | daifuku.Reverse)
+func contentArea(req Request, cols, rows int) layout.Rect {
+	if req.Content.W > 0 && req.Content.H > 0 {
+		return req.Content
+	}
+	area := layout.ReservationFor(req.Cfg.StatusPosition).Content(cols, rows)
+	if req.ContentRows > 0 && req.Cfg.StatusPosition != "top" {
+		area.Height = req.ContentRows
+	}
+	return area.Rect()
 }
 
-func paintStatusRow(p *daifuku.Plane, row []status.Cell) {
+func clampCursor(content layout.Rect, x, y, cols, rows int) (int, int) {
+	area := layout.ContentRect{X: content.X, Y: content.Y, Width: content.W, Height: content.H}
+	return area.ClampCursor(x, y, cols, rows)
+}
+
+func composeBar(cols int, cfg config.Render, req Request, stCtx status.Context, now time.Time) []status.Cell {
+	host := req.Hostname
+	if host == "" {
+		host = stCtx.Hostname
+	}
+	return status.ComposeBar(status.BarOpts{
+		Width:             cols,
+		SessionID:         stCtx.SessionName,
+		Copy:              req.Copy,
+		Windows:           req.Windows,
+		ShowWindows:       showWindowList(cfg),
+		WindowFormat:      cfg.StatusWindowFormat,
+		CurrentFormat:     cfg.StatusWindowCurrentFormat,
+		Context:           stCtx,
+		Time:              now,
+		Hostname:          host,
+		NotifyText:        req.NotifyText,
+		NotificationCount: stCtx.NotificationCount,
+	})
+}
+
+func paintStatusRow(p *daifuku.Plane, row []status.Cell, pal status.Palette) {
 	x := 0
 	for x < len(row) {
 		c := row[x]
@@ -466,12 +456,12 @@ func paintStatusRow(p *daifuku.Plane, row []status.Cell) {
 			x++
 			continue
 		}
-		st := daifuku.Style{}
-		if c.Active {
-			st = activeWindowStyle()
+		r := c.Rune
+		if r == 0 {
+			r = ' '
 		}
-		p.SetCell(x, 0, c.Rune, st)
-		w := daifuku.StringWidth(string(c.Rune))
+		p.SetCell(x, 0, r, pal.StyleFor(c))
+		w := daifuku.StringWidth(string(r))
 		if w < 1 {
 			w = 1
 		}
@@ -479,20 +469,22 @@ func paintStatusRow(p *daifuku.Plane, row []status.Cell) {
 	}
 }
 
-func statusCellsToProto(row []status.Cell, x int) protocol.Cell {
+func statusCellsToProto(row []status.Cell, x int, pal status.Palette) protocol.Cell {
 	r := row[x]
 	if r.Rune == 0 {
 		return protocol.Cell{Width: 0}
 	}
-	w := daifuku.StringWidth(string(r.Rune))
+	glyph := r.Rune
+	if glyph == 0 {
+		glyph = ' '
+	}
+	w := daifuku.StringWidth(string(glyph))
 	if w < 1 {
 		w = 1
 	}
-	cell := protocol.Cell{Rune: r.Rune, Text: string(r.Rune), Width: w}
-	if r.Active {
-		attr, ul, fg, bg := styleToProto(activeWindowStyle())
-		cell.Attr, cell.Underline, cell.FG, cell.BG = attr, ul, fg, bg
-	}
+	cell := protocol.Cell{Rune: glyph, Text: string(glyph), Width: w}
+	attr, ul, fg, bg := styleToProto(pal.StyleFor(r))
+	cell.Attr, cell.Underline, cell.FG, cell.BG = attr, ul, fg, bg
 	return cell
 }
 
@@ -595,18 +587,23 @@ type StatusBar struct {
 	WindowFormat  string
 	CurrentFormat string
 	Context       status.Context
+	Theme         string
+	Position      string
+	SessionID     string
+	Hostname      string
+	Copy          bool
+	Now           time.Time
 }
 
 // Letterbox copies session onto a client-sized grid. Extra cells are filled
-// with a dotted blank. The status line is redrawn on the client's bottom
-// row, right-aligned to the client width, so the clock stays in the corner.
+// with a dotted blank. The status line is redrawn on the client's status
+// row so the clock stays in the corner.
 func Letterbox(session Grid, clientCols, clientRows int, statusText, align string) Grid {
 	return LetterboxRegion(session, clientCols, clientRows, statusText, align, "", 0)
 }
 
-// LetterboxRegion is Letterbox plus the notification region on the left of
-// the client's bottom row. notifyWidth is the session region width so every
-// client sees the same slice of text.
+// LetterboxRegion is Letterbox plus notification text on the far right of
+// the client's status row.
 func LetterboxRegion(session Grid, clientCols, clientRows int, statusText, align, notifyText string, notifyWidth int) Grid {
 	return LetterboxStatus(session, clientCols, clientRows, StatusBar{
 		Text:        statusText,
@@ -630,61 +627,50 @@ func LetterboxStatus(session Grid, clientCols, clientRows int, bar StatusBar) Gr
 	for i := range out.Cells {
 		out.Cells[i] = dot
 	}
-	copyW, copyH := session.Cols, session.Rows
-	if copyW > clientCols {
-		copyW = clientCols
+	res := layout.ReservationFor(bar.Position)
+	content := res.Content(clientCols, clientRows)
+	sessionContent := res.Content(session.Cols, session.Rows)
+	copyW, copyH := sessionContent.Width, sessionContent.Height
+	if copyW > content.Width {
+		copyW = content.Width
 	}
-	if copyH > clientRows {
-		copyH = clientRows
+	if copyH > content.Height {
+		copyH = content.Height
 	}
 	for y := 0; y < copyH; y++ {
 		for x := 0; x < copyW; x++ {
-			out.Cells[y*clientCols+x] = session.At(x, y)
+			out.Cells[(content.Y+y)*clientCols+(content.X+x)] = session.At(sessionContent.X+x, sessionContent.Y+y)
 		}
 	}
-	inset := 0
-	if bar.NotifyText != "" && bar.NotifyWidth > 0 {
-		inset = bar.NotifyWidth
-		if inset > clientCols {
-			inset = clientCols
-		}
+	now := bar.Now
+	if now.IsZero() {
+		now = bar.Context.Time
 	}
-	row := status.Compose(status.ComposeOpts{
-		Width:         clientCols,
-		Text:          bar.Text,
-		Align:         bar.Align,
-		LeftInset:     inset,
-		Windows:       bar.Windows,
-		ShowWindows:   bar.ShowWindows,
-		WindowFormat:  bar.WindowFormat,
-		CurrentFormat: bar.CurrentFormat,
-		Context:       bar.Context,
+	sessionID := bar.SessionID
+	if sessionID == "" {
+		sessionID = bar.Context.SessionName
+	}
+	row := status.ComposeBar(status.BarOpts{
+		Width:             clientCols,
+		SessionID:         sessionID,
+		Copy:              bar.Copy,
+		Windows:           bar.Windows,
+		ShowWindows:       bar.ShowWindows,
+		WindowFormat:      bar.WindowFormat,
+		CurrentFormat:     bar.CurrentFormat,
+		Context:           bar.Context,
+		Time:              now,
+		Hostname:          bar.Hostname,
+		NotifyText:        bar.NotifyText,
+		NotificationCount: bar.Context.NotificationCount,
 	})
-	y := clientRows - 1
+	pal := status.LookupPalette(bar.Theme)
+	y := res.BarRow(clientRows)
 	for x := 0; x < clientCols; x++ {
-		out.Cells[y*clientCols+x] = statusCellsToProto(row, x)
-	}
-	if bar.NotifyText != "" && bar.NotifyWidth > 0 {
-		nw := bar.NotifyWidth
-		if nw > clientCols {
-			nw = clientCols
-		}
-		blank := protocol.Cell{Rune: ' ', Text: " ", Width: 1}
-		for x := 0; x < nw; x++ {
-			out.Cells[y*clientCols+x] = blank
-		}
-		PutText(&out, 0, y, bar.NotifyText)
+		out.Cells[y*clientCols+x] = statusCellsToProto(row, x, pal)
 	}
 	out.CursorX, out.CursorY, out.CursorOn = session.CursorX, session.CursorY, session.CursorOn
-	if out.CursorX >= clientCols {
-		out.CursorX = clientCols - 1
-	}
-	if out.CursorY >= clientRows-1 {
-		out.CursorY = clientRows - 2
-		if out.CursorY < 0 {
-			out.CursorY = 0
-		}
-	}
+	out.CursorX, out.CursorY = content.ClampCursor(out.CursorX, out.CursorY, clientCols, clientRows)
 	return out
 }
 

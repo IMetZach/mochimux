@@ -189,6 +189,10 @@ func Run(cfg Config) error {
 	}
 	rnd = rnd.Normalize()
 	opts.PaneBorder = rnd.PaneBorder
+	opts.PaneBorderStyle = rnd.PaneBorderStyle
+	if !rnd.BordersEnabled() {
+		opts.PaneBorder = false
+	}
 
 	comp, err := render.New()
 	if err != nil {
@@ -562,7 +566,37 @@ func (s *Server) recomputeSizeLocked(sess *liveSession) {
 		}
 	}
 	sess.ClientCols, sess.ClientRows = minC, minR
-	sess.Cols, sess.Rows = layout.ContentSize(minC, minR)
+	content := s.contentAreaLocked(minC, minR)
+	sess.Cols, sess.Rows = content.Width, content.Height
+}
+
+func (s *Server) reservationLocked() layout.Reservation {
+	return layout.ReservationFor(s.render.StatusPosition)
+}
+
+func (s *Server) contentAreaLocked(cols, rows int) layout.ContentRect {
+	return s.reservationLocked().Content(cols, rows)
+}
+
+func (s *Server) windowGeomLocked(sess *liveSession, win *session.Window) layout.Geom {
+	if sess == nil || win == nil {
+		return layout.Geom{}
+	}
+	area := s.contentAreaLocked(sess.ClientCols, sess.ClientRows)
+	if area.Width < 1 {
+		area.Width = sess.Cols
+	}
+	if area.Height < 1 {
+		area.Height = sess.Rows
+	}
+	opt := session.LayoutOptions(s.opts)
+	var g layout.Geom
+	if win.Zoomed {
+		g = layout.ZoomGeom(uint32(win.Active), sess.Cols, sess.Rows)
+	} else if win.Layout != nil {
+		g, _ = layout.Compute(win.Layout, sess.Cols, sess.Rows, opt)
+	}
+	return layout.PlaceIn(g, area)
 }
 
 func (s *Server) relayoutLocked(sess *liveSession) {
@@ -634,13 +668,7 @@ func (s *Server) layoutMessageLocked(sess *liveSession) protocol.Layout {
 	msg.WindowName = win.Name
 	msg.ActivePane = session.FormatPaneID(win.Active)
 	msg.Zoomed = win.Zoomed
-	opt := session.LayoutOptions(s.opts)
-	var g layout.Geom
-	if win.Zoomed {
-		g = layout.ZoomGeom(uint32(win.Active), sess.Cols, sess.Rows)
-	} else if win.Layout != nil {
-		g, _ = layout.Compute(win.Layout, sess.Cols, sess.Rows, opt)
-	}
+	g := s.windowGeomLocked(sess, win)
 	for _, id := range layout.Leaves(win.Layout) {
 		r := g.Leaves[id]
 		p := s.panes[session.PaneID(id)]
@@ -743,17 +771,21 @@ func (s *Server) paintLocked(sess *liveSession, viewer *peer) (render.Grid, stri
 		count = s.notes.Len()
 	}
 	notifyText, notifyWidth := s.notifyPaintLocked(sess, now)
+	content := s.contentAreaLocked(cols, rows)
 	req := render.Request{
 		Cols:        cols,
 		Rows:        rows,
 		ContentRows: sess.Rows,
+		Content:     content.Rect(),
 		Cfg:         s.render,
 		Now:         now,
 		NotifyText:  notifyText,
 		NotifyWidth: notifyWidth,
+		Hostname:    status.Hostname(),
 		Status: status.Context{
 			NotificationCount: count,
 			SessionName:       sess.Name,
+			Hostname:          status.Hostname(),
 		},
 	}
 	req.Windows = statusWindowsLocked(sess)
@@ -765,13 +797,7 @@ func (s *Server) paintLocked(sess *liveSession, viewer *peer) (render.Grid, stri
 		req.Status.WindowName = win.Name
 		req.Status.WindowFlags = status.Flags(status.Window{Active: true})
 		req.Status.PaneID = session.FormatPaneID(win.Active)
-		opt := session.LayoutOptions(s.opts)
-		var g layout.Geom
-		if win.Zoomed {
-			g = layout.ZoomGeom(uint32(win.Active), sess.Cols, sess.Rows)
-		} else if win.Layout != nil {
-			g, _ = layout.Compute(win.Layout, sess.Cols, sess.Rows, opt)
-		}
+		g := s.windowGeomLocked(sess, win)
 		req.Borders = g.Borders
 		req.Active = g.Leaves[uint32(win.Active)]
 		for _, id := range layout.Leaves(win.Layout) {
@@ -792,20 +818,11 @@ func (s *Server) paintLocked(sess *liveSession, viewer *peer) (render.Grid, stri
 		}
 	}
 	s.applyCopyOverrideLocked(&req, viewer)
+	if viewer != nil && viewer.copy.on {
+		req.Copy = true
+	}
 	grid, err := s.comp.Paint(req)
-	text := status.Expand(s.render.StatusFormat, status.Context{
-		Time:                req.Now,
-		NotificationCount:   count,
-		SessionName:         req.Status.SessionName,
-		WindowIndex:         req.Status.WindowIndex,
-		WindowName:          req.Status.WindowName,
-		WindowFlags:         req.Status.WindowFlags,
-		PaneID:              req.Status.PaneID,
-		Windows:             req.Windows,
-		WindowFormat:        s.render.StatusWindowFormat,
-		WindowCurrentFormat: s.render.StatusWindowCurrentFormat,
-	})
-	return grid, text, err
+	return grid, sess.Name, err
 }
 
 func statusWindowsLocked(sess *liveSession) []status.Window {
@@ -837,17 +854,19 @@ func (s *Server) clientGridLocked(sess *liveSession, cl *peer, sessionGrid rende
 	if rr < 1 {
 		rr = sessionGrid.Rows
 	}
-	text := statusText
-	if cl != nil && cl.copy.on {
-		text += " copy"
-	}
-	if text == statusText && cc == sessionGrid.Cols && rr == sessionGrid.Rows {
+	copyOn := cl != nil && cl.copy.on
+	if !copyOn && cc == sessionGrid.Cols && rr == sessionGrid.Rows {
 		return sessionGrid
 	}
 	notifyText, notifyWidth := s.notifyPaintLocked(sess, s.now())
 	show := s.render.StatusWindows && !strings.Contains(s.render.StatusFormat, "#{window_list}")
+	now := s.now()
+	count := 0
+	if s.notes != nil {
+		count = s.notes.Len()
+	}
 	return render.LetterboxStatus(sessionGrid, cc, rr, render.StatusBar{
-		Text:          text,
+		Text:          statusText,
 		Align:         s.render.StatusAlign,
 		NotifyText:    notifyText,
 		NotifyWidth:   notifyWidth,
@@ -855,6 +874,21 @@ func (s *Server) clientGridLocked(sess *liveSession, cl *peer, sessionGrid rende
 		ShowWindows:   show,
 		WindowFormat:  s.render.StatusWindowFormat,
 		CurrentFormat: s.render.StatusWindowCurrentFormat,
+		Theme:         s.render.Theme,
+		Position:      s.render.StatusPosition,
+		SessionID:     sess.Name,
+		Hostname:      status.Hostname(),
+		Copy:          copyOn,
+		Now:           now,
+		Context: status.Context{
+			Time:                now,
+			NotificationCount:   count,
+			SessionName:         sess.Name,
+			Hostname:            status.Hostname(),
+			Windows:             statusWindowsLocked(sess),
+			WindowFormat:        s.render.StatusWindowFormat,
+			WindowCurrentFormat: s.render.StatusWindowCurrentFormat,
+		},
 	})
 }
 
@@ -941,12 +975,13 @@ func (s *Server) applyClientOverlayLocked(cl *peer, grid render.Grid) render.Gri
 	if cl == nil {
 		return grid
 	}
+	barY := layout.ReservationFor(s.render.StatusPosition).BarRow(grid.Rows)
 	if cl.flash != "" && cl.overlay == overlayNone {
-		return render.PaintStatusRow(grid, cl.flash, "left")
+		return render.PaintStatusRowAt(grid, barY, cl.flash, "left", s.render.Theme)
 	}
 	switch cl.overlay {
 	case overlayPrompt:
-		return render.PaintStatusRow(grid, ":"+cl.prompt, "left")
+		return render.PaintStatusRowAt(grid, barY, ":"+cl.prompt, "left", s.render.Theme)
 	case overlayListKeys:
 		return render.OverlayLines(grid, strings.Split(s.formatListKeysLocked(), "\n"))
 	case overlayMessages:
@@ -1135,7 +1170,8 @@ func (s *Server) createSession(name string) (*liveSession, error) {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("session %q already exists", name)
 	}
-	cols, rows := layout.ContentSize(80, 24)
+	content := layout.ReservationFor(s.render.StatusPosition).Content(80, 24)
+	cols, rows := content.Width, content.Height
 	pane, err := s.spawnPane(name, 0, cols, rows)
 	if err != nil {
 		s.mu.Unlock()

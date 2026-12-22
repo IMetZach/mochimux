@@ -150,6 +150,36 @@ func TestLegacyConfigKeepsWindowListDefaults(t *testing.T) {
 	}
 }
 
+func TestStatusPositionTopAndThemeAccepted(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]byte("[global]\nstatus_position = \"top\"\ntheme = \"tokyo-night-storm\"\npane_border_style = \"none\"\n"), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StatusPosition != "top" {
+		t.Fatalf("status_position = %q", cfg.StatusPosition)
+	}
+	if cfg.Theme != "tokyo-night-storm" {
+		t.Fatalf("theme = %q", cfg.Theme)
+	}
+	if cfg.PaneBorderStyle != "none" {
+		t.Fatalf("pane_border_style = %q", cfg.PaneBorderStyle)
+	}
+	if cfg.Render().BordersEnabled() {
+		t.Fatal("none style should disable borders")
+	}
+}
+
+func TestRejectUnknownThemeAndPosition(t *testing.T) {
+	t.Parallel()
+	if _, err := Parse([]byte("[global]\ntheme = \"solarized\"\n"), "t"); err == nil {
+		t.Fatal("unknown theme should fail")
+	}
+	if _, err := Parse([]byte("[global]\nstatus_position = \"left\"\n"), "t"); err == nil {
+		t.Fatal("unknown status_position should fail")
+	}
+}
+
 func TestStatusWindowsCanBeDisabled(t *testing.T) {
 	t.Parallel()
 	cfg, err := Parse([]byte("[global]\nstatus_windows = false\n"), "t")

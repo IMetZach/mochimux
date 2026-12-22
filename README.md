@@ -9,11 +9,11 @@ The current version string is `0.1.0` (`mochimux -V`). Version, commit, and buil
 - Named sessions, stable window indices, and split panes with single-line borders
 - Vi copy mode with a server-side paste-buffer stack and OSC 52 clipboard writes
 - TOML configuration, a prefix-key table, and a status-line command prompt
-- Status bar with a clock, notification count, and tmux-style window list
+- Full-width Tokyo Night status bar with session ID, window list, date, clock, hostname, and notifications
 - Unix-socket notification queue addressed by `MOCHIMUX_NOTIFY_SOCKET`
 - Shared attach: two clients can view the same session; detach and reattach keep layout and scrollback
 
-Daifuku mouse tracking is opt-in (`WithMouse`). MochiMux opens the client screen without that option, so mouse events stay off. There is no theme key in the TOML parser.
+Daifuku mouse tracking is opt-in (`WithMouse`). MochiMux opens the client screen without that option, so mouse events stay off.
 
 ## Requirements
 
@@ -218,14 +218,15 @@ Unknown sections and unknown keys are errors. See also [docs/config.md](docs/con
 | Key | Default | Accepted values |
 | --- | --- | --- |
 | `prefix` | `C-a` | A key name such as `C-a`, `M-a`, `F1`, `Left`, or a single character |
-| `status_position` | `bottom` | Only `bottom` |
+| `theme` | `tokyo-night` | `tokyo-night`, `tokyo-night-storm`, or `tokyo-night-light` |
+| `status_position` | `bottom` | `top` or `bottom` |
 | `status_align` | `right` | `left`, `center`, or `right` |
 | `status_format` | `#{time}  [#{notification_count}]` | Format string; see tokens below |
-| `status_windows` | `true` | Draw the window list on the left of the status row |
+| `status_windows` | `true` | Draw the window list in the middle of the status row |
 | `status_window_format` | `#{window_index}:#{window_name}#{window_flags}` | Inactive window entry |
 | `status_window_current_format` | `#{window_index}:#{window_name}#{window_flags}` | Current window entry |
 | `pane_border` | `true` | `true` or `false` |
-| `pane_border_style` | `single` | Only `single` |
+| `pane_border_style` | `single` | `single` or `none` |
 | `history_limit` | `1000` | Integer `>= 1` |
 | `copy_mode_keys` | `vi` | Only `vi` |
 | `clipboard_method` | `osc52` | Only `osc52` |
@@ -307,11 +308,11 @@ Unbound commands stay in the generated file so you can bind them. Suggested keys
 
 ## Layout and status
 
-Borders are on and single-line by default, including after zoom and resize. `pane_border = false` removes the divider and gives those cells to pane content. The status line is the bottom row. Default alignment is right; `status_align` may also be `left` or `center`. The default format is `#{time}  [#{notification_count}]`. `#{time}` updates while a client is attached.
+Borders are on and single-line by default, including after zoom and resize. `pane_border = false` or `pane_border_style = "none"` removes the divider and gives those cells to pane content. The status line is the bottom row by default; `status_position = "top"` moves it to row 0. Command prompts, flash messages, and notifications follow that row.
 
-The left of the status row lists the session windows as `index:name`, with `*` on the current window and `-` on the last window. The current entry is bold reverse. When the list does not fit, it windows around the current entry and marks hidden windows with `<` and `>`. The list yields to a playing notification region on the left and never overwrites the aligned clock. Set `status_windows = false` to hide it.
+The status bar spans the full terminal width with a Tokyo Night background. The left end shows the session ID. The middle lists windows as `index:name` when `status_windows` is enabled, with `*` on the current window and `-` on the last window. The current entry uses a distinct background from the rest of the bar. When the list does not fit, it windows around the current entry and marks hidden windows with `<` and `>`. The right end shows `YYYY-MM-DD` next to the time, then the hostname, then notifications on the far right. The theme name is not drawn. `#{time}` updates while a client is attached.
 
-A client larger than the session draws the session at the origin and fills the remainder with a dotted cell. The status line stays on that client's bottom row. Two clients share one session; the session size follows the smaller client after reserving the status row. Detach and reattach keep layout and scrollback. Input from any attached client goes to the session's active pane.
+A client larger than the session draws the session in the content rectangle and fills the remainder with a dotted cell. The status line stays on that client's reserved row. Two clients share one session; the session size follows the smaller client after reserving chrome. Detach and reattach keep layout and scrollback. Input from any attached client goes to the session's active pane.
 
 ## Copy mode
 
@@ -336,7 +337,7 @@ Search (`/` and `?`) is not implemented. A yank with no selection copies the cur
 
 ## Notifications
 
-The server keeps a queue that survives detach. There are no pop-ups. Default mode is `manual`: arrivals bump `#{notification_count}` until `play-notifications`. `mode = "auto"` plays as messages arrive. The region is on the left of the status row at 25% / 30% / 50% (`small` / `medium` / `large`). Default size is `medium`. Long text marquees. `clear-notifications` drops the queue and the count. `#{notification_count}` includes the item currently on screen.
+The server keeps a queue that survives detach. There are no pop-ups. Default mode is `manual`: arrivals bump `#{notification_count}` until `play-notifications`. `mode = "auto"` plays as messages arrive. Played notification text sits on the far right of the status row. Size `small` / `medium` / `large` still caps the region at 25% / 30% / 50%. Default size is `medium`. Long text marquees. `clear-notifications` drops the queue and the count. `#{notification_count}` includes the item currently on screen.
 
 Every pane sees `MOCHIMUX_NOTIFY_SOCKET`, the absolute path of the notify Unix socket (mode `0600`) next to the client socket. Programs inside a pane write to that socket. The parser stores text; it does not execute payloads. See [docs/notify.md](docs/notify.md).
 
@@ -414,7 +415,6 @@ echo "$MOCHIMUX $MOCHIMUX_PANE $MOCHIMUX_NOTIFY_SOCKET"
 - Plugins or a scripting language beyond the TOML config and `source-file`
 - Image, sixel, or kitty graphics passthrough (the client opens Daifuku with graphics disabled)
 - Mouse-driven select, resize, or copy (the client does not enable Daifuku mouse tracking)
-- Theme configuration
 - A built-in file browser or other embedded apps
 - Copy-mode search
 - Pane resize other than zoom (`resize-pane -Z`)

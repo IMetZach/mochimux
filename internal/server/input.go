@@ -359,6 +359,10 @@ func (s *Server) applyConfig(f *config.File) {
 	s.opts.AutomaticRename = f.AutomaticRename
 	s.opts.RemainOnExit = f.RemainOnExit
 	s.opts.PaneBorder = f.PaneBorder
+	s.opts.PaneBorderStyle = f.PaneBorderStyle
+	if !s.render.BordersEnabled() {
+		s.opts.PaneBorder = false
+	}
 	limit := f.HistoryLimit
 	if limit < 1 {
 		limit = config.DefaultHistoryLimit
@@ -379,6 +383,7 @@ func (s *Server) applyConfig(f *config.File) {
 	}
 	sessions := make([]*liveSession, 0, len(s.sessions))
 	for _, sess := range s.sessions {
+		s.recomputeSizeLocked(sess)
 		s.relayoutLocked(sess)
 		sessions = append(sessions, sess)
 	}

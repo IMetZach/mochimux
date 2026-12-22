@@ -37,6 +37,7 @@ type Context struct {
 	Windows             []Window
 	WindowFormat        string
 	WindowCurrentFormat string
+	Hostname            string
 }
 
 // Expand replaces #{token} fields in format. Time is formatted with
