@@ -1,7 +1,7 @@
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
-github.com/IMetZach/daifuku v0.3.0 h1:vH1VHasRPb0Z4sUU2Mt6sjEuWU0/ZNHyE2GdDiQXNiQ=
-github.com/IMetZach/daifuku v0.3.0/go.mod h1:Pwn8YyH/5mdeNNmJqyYj0dfYbChyF4Bt/Wa9rrebK0g=
+github.com/IMetZach/daifuku v0.5.0 h1:QI6NcxQB0Sv3x9MJ2yjEkCTR4pQihqcIsCGY2G0McfU=
+github.com/IMetZach/daifuku v0.5.0/go.mod h1:Pwn8YyH/5mdeNNmJqyYj0dfYbChyF4Bt/Wa9rrebK0g=
 github.com/creack/pty v1.1.24 h1:bJrF4RRfyJnbTJqzRLHzcGaZK1NeM5kTC9jGgovnR1s=
 github.com/creack/pty v1.1.24/go.mod h1:08sCNb52WyoAwi2QDyzUCTgcvVFhUzewun7wtTfvcwE=
 github.com/rivo/uniseg v0.4.7 h1:WUdvkW8uEhrYfLC4ZzdpI2ztxP1I582+49Oc5Mq64VQ=
