@@ -1,0 +1,195 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+# Distro packaging sets GOTOOLCHAIN=local. Keep CI on the same path so a
+# patch-level go directive or a toolchain line cannot regress unnoticed.
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go.mod directive
+        run: |
+          line="$(awk '/^go /{print; exit}' go.mod)"
+          if ! echo "$line" | grep -Eq '^go [0-9]+\.[0-9]+$'; then
+            echo "go directive must be major.minor only (no patch): $line"
+            exit 1
+          fi
+          if grep -Eq '^toolchain ' go.mod; then
+            echo "toolchain line is forbidden in go.mod"
+            exit 1
+          fi
+          if ! echo "$line" | grep -Eq '^go 1\.27$'; then
+            echo "go directive must stay go 1.27: $line"
+            exit 1
+          fi
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt needed on:"; echo "$unformatted"; exit 1
+          fi
+      - name: go mod tidy
+        run: go mod tidy -diff
+      - name: go vet
+        env:
+          CGO_ENABLED: "0"
+        run: go vet ./...
+      - name: go test
+        env:
+          CGO_ENABLED: "0"
+        run: go test ./...
+      - name: go test race
+        run: go test -race -count=1 ./...
+      - name: cgo files
+        run: test -z "$(go list -f '{{join .CgoFiles ","}}' ./...)"
+      - name: offline build
+        env:
+          CGO_ENABLED: "0"
+          GOPROXY: "off"
+        run: GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 go build ./...
+      - name: dependency licenses
+        run: |
+          go install github.com/google/go-licenses@v1.6.0
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go-licenses check ./... \
+            --allowed_licenses=MIT,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC
+      - name: stamped version
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          make build
+          ./bin/mochimux -V | grep -F "mochimux"
+          ./bin/mochimux -V | grep -F "$(cat VERSION)"
+
+  build:
+    name: build (${{ matrix.package }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: "brew arm64", goos: darwin, goarch: arm64 }
+          - { package: "brew amd64", goos: darwin, goarch: amd64 }
+          - { package: "rpm x86_64, deb amd64", goos: linux, goarch: amd64 }
+          - { package: "deb arm64 (Raspberry Pi)", goos: linux, goarch: arm64 }
+          - { package: "deb armhf (Raspberry Pi)", goos: linux, goarch: arm, goarm: "6" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: build
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+        run: |
+          version="$(cat VERSION)"
+          commit="$(git rev-parse --short=12 HEAD)"
+          date="$(date -u +%Y-%m-%d)"
+          go build -trimpath \
+            -ldflags "-s -w -X github.com/IMetZach/mochimux/internal/version.stamped=${version} -X github.com/IMetZach/mochimux/internal/version.commit=${commit} -X github.com/IMetZach/mochimux/internal/version.date=${date}" \
+            -o "bin/mochimux-${GOOS}-${GOARCH}${GOARM:+v$GOARM}" ./cmd/mochimux
+          file bin/mochimux-*
+
+  package:
+    name: package (${{ matrix.kind }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [deb, rpm, homebrew]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: install packaging tools
+        if: matrix.kind != 'homebrew'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+      - name: build and verify ${{ matrix.kind }}
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          chmod +x scripts/package.sh
+          ./scripts/package.sh "${{ matrix.kind }}"
+          if [ "${{ matrix.kind }}" = deb ]; then
+            for deb in dist/mochimux_*.deb; do
+              dpkg-deb -I "$deb"
+              dpkg-deb -c "$deb" | grep -F "./usr/bin/mochimux"
+            done
+          elif [ "${{ matrix.kind }}" = rpm ]; then
+            rpm -qip dist/mochimux-*.rpm
+            rpm -qlp dist/mochimux-*.rpm | grep -F /usr/bin/mochimux
+          else
+            test -f dist/mochimux.rb
+            test -f dist/mochimux-"$(cat VERSION)"-darwin-arm64.tar.gz
+            test -f dist/mochimux-"$(cat VERSION)"-darwin-amd64.tar.gz
+            grep -F 'license "MIT"' dist/mochimux.rb
+            grep -F "version \"$(cat VERSION)\"" dist/mochimux.rb
+            grep -Eq 'sha256 "[0-9a-f]{64}"' dist/mochimux.rb
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mochimux-${{ matrix.kind }}
+          path: dist/*
+          if-no-files-found: error
+
+  homebrew-macos:
+    name: homebrew (macos)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: install formula from this checkout
+        env:
+          CGO_ENABLED: "0"
+          GOTOOLCHAIN: local
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          # Path installs such as ./packaging/homebrew/mochimux.rb fail with
+          # Invalid tap name './packaging'. Use a temporary local tap instead.
+          command -v go
+          go version
+          export PATH="$(dirname "$(command -v go)"):$PATH"
+          brew tap-new --no-git local/mochimux
+          formula_dir="$(brew --repository local/mochimux)/Formula"
+          mkdir -p "$formula_dir"
+          cp packaging/homebrew/mochimux.rb "$formula_dir/mochimux.rb"
+          brew install --build-from-source --HEAD local/mochimux/mochimux
+          mochimux -V | grep -F "mochimux"
+          mochimux -V | grep -F "$(cat VERSION)"
+          brew test mochimux

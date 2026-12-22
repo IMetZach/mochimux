@@ -1,0 +1,18 @@
+#!/usr/bin/make -f
+# Copyright (c) 2026 Zach
+# SPDX-License-Identifier: MIT
+
+export GOTOOLCHAIN=local
+export CGO_ENABLED=0
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	$(MAKE) build
+
+override_dh_auto_test:
+	$(MAKE) test
+
+override_dh_auto_install:
+	$(MAKE) install DESTDIR=debian/mochimux PREFIX=/usr

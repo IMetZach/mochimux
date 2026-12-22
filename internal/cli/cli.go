@@ -43,7 +43,7 @@ func MainIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return ExitOK
 	}
 	if opts.version {
-		fmt.Fprintf(stdout, "mochimux %s\n", version.Version)
+		fmt.Fprintf(stdout, "mochimux %s\n", version.String())
 		return ExitOK
 	}
 	if opts.tcp || opts.host != "" {
@@ -77,7 +77,7 @@ func MainIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "notify":
 		return cmdNotify(socket, rest, stdin, stdout, stderr)
 	case "version":
-		fmt.Fprintf(stdout, "mochimux %s\n", version.Version)
+		fmt.Fprintf(stdout, "mochimux %s\n", version.String())
 		return ExitOK
 	case "help":
 		fmt.Fprint(stdout, usage())
