@@ -15,6 +15,10 @@ status_align = "right"
 status_format = "#{time}  [#{notification_count}]"
 # Window list in the middle of the status row (tmux-style index:name).
 status_windows = true
+# "top", "bottom", "left", or "right". Omitted follows status_position.
+# status_windows_position = "bottom"
+# Max columns for a left or right window list.
+status_windows_max_width = 24
 status_window_format = "#{window_index}:#{window_name}#{window_flags}"
 status_window_current_format = "#{window_index}:#{window_name}#{window_flags}"
 # tokyo-night, tokyo-night-storm, or tokyo-night-light

@@ -818,3 +818,198 @@ func TestPaintOverrideDrawsCopyViewport(t *testing.T) {
 		t.Fatalf("copy cursor %d,%d on=%v", grid.CursorX, grid.CursorY, grid.CursorOn)
 	}
 }
+
+func TestWindowListFourPositions(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	windows := []status.Window{
+		{Index: 0, Name: "sh", Active: true},
+		{Index: 1, Name: "vim"},
+	}
+	paint := func(statusPos, windowsPos string) Grid {
+		t.Helper()
+		cfg := config.DefaultRender()
+		cfg.StatusPosition = statusPos
+		cfg.StatusWindowsPosition = windowsPos
+		ctx := status.Context{Time: now, SessionName: "work", Windows: windows}
+		side := 0
+		if windowsPos == "left" || windowsPos == "right" {
+			side = status.SidebarWidth(windows, ctx, cfg.StatusWindowFormat, cfg.StatusWindowCurrentFormat, cfg.StatusWindowsMaxWidth, 40)
+		}
+		res := layout.ReservationForChrome(layout.Chrome{
+			StatusPosition:  statusPos,
+			WindowsPosition: windowsPos,
+			ShowWindows:     true,
+			SidebarWidth:    side,
+		})
+		area := res.Content(40, 10)
+		term := vt.New(area.Width, area.Height)
+		term.Feed([]byte("PANE"))
+		grid, err := c.Paint(Request{
+			Cols:        40,
+			Rows:        10,
+			ContentRows: area.Height,
+			Content:     area.Rect(),
+			Panes: []PaneView{{
+				ID:     0,
+				Rect:   layout.PlaceIn(layout.ZoomGeom(0, area.Width, area.Height), area).Leaves[0],
+				Term:   term,
+				Active: true,
+			}},
+			Cfg:      cfg,
+			Status:   ctx,
+			Now:      now,
+			Hostname: "testhost",
+			Windows:  windows,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grid
+	}
+
+	bottom := paint("bottom", "bottom")
+	if !strings.Contains(bottom.TextRow(9), "0:sh*") || !strings.Contains(bottom.TextRow(9), "work") {
+		t.Fatalf("bottom same-side status = %q", bottom.TextRow(9))
+	}
+	if strings.Contains(bottom.TextRow(0), "0:sh") {
+		t.Fatalf("bottom list leaked onto content: %q", bottom.TextRow(0))
+	}
+
+	top := paint("top", "top")
+	if !strings.Contains(top.TextRow(0), "0:sh*") || !strings.Contains(top.TextRow(0), "work") {
+		t.Fatalf("top same-side status = %q", top.TextRow(0))
+	}
+
+	opp := paint("bottom", "top")
+	if !strings.Contains(opp.TextRow(0), "0:sh*") || !strings.Contains(opp.TextRow(0), "1:vim") {
+		t.Fatalf("opposite window bar = %q", opp.TextRow(0))
+	}
+	if strings.Contains(opp.TextRow(9), "0:sh") || strings.Contains(opp.TextRow(9), "1:vim") {
+		t.Fatalf("status middle should be blank when list is docked away: %q", opp.TextRow(9))
+	}
+	if !strings.Contains(opp.TextRow(9), "work") || !strings.Contains(opp.TextRow(9), "2026-12-21") {
+		t.Fatalf("status bar missing metadata: %q", opp.TextRow(9))
+	}
+	if !statusRowFullWidth(opp, 0) || !statusRowFullWidth(opp, 9) {
+		t.Fatal("opposite window bar or status bar is not full width")
+	}
+	if !rowHasActiveAttr(opp, 0, "0:sh*") {
+		t.Fatal("opposite bar missing active highlight")
+	}
+
+	left := paint("bottom", "left")
+	if strings.Contains(left.TextRow(9), "0:sh") {
+		t.Fatalf("left sidebar left status middle filled: %q", left.TextRow(9))
+	}
+	if !strings.Contains(left.TextRow(0), "0:sh*") {
+		t.Fatalf("left sidebar row = %q", left.TextRow(0))
+	}
+	if strings.Contains(left.TextRow(9), "│") {
+		t.Fatalf("sidebar ate the status row: %q", left.TextRow(9))
+	}
+	if left.CursorOn && left.CursorX < 1 {
+		t.Fatalf("cursor not clamped past left sidebar: %d", left.CursorX)
+	}
+	if !statusRowFullWidth(left, 9) {
+		t.Fatal("status bar is not full width with a left sidebar")
+	}
+
+	right := paint("top", "right")
+	if strings.Contains(right.TextRow(0), "1:vim") {
+		t.Fatalf("right sidebar left status middle filled: %q", right.TextRow(0))
+	}
+	found := false
+	for y := 1; y < 10; y++ {
+		if strings.Contains(right.TextRow(y), "0:sh*") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("right sidebar missing window list")
+	}
+	if !statusRowFullWidth(right, 0) {
+		t.Fatal("top status bar is not full width with a right sidebar")
+	}
+}
+
+func TestWindowListHiddenReservesNothing(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	cfg := config.DefaultRender()
+	cfg.StatusWindows = false
+	cfg.StatusWindowsPosition = "left"
+	area := layout.ReservationFor("bottom").Content(40, 8)
+	term := vt.New(area.Width, area.Height)
+	term.Feed([]byte("PANE"))
+	grid, err := c.Paint(Request{
+		Cols:        40,
+		Rows:        8,
+		ContentRows: area.Height,
+		Content:     area.Rect(),
+		Panes: []PaneView{{
+			ID:     0,
+			Rect:   layout.PlaceIn(layout.ZoomGeom(0, area.Width, area.Height), area).Leaves[0],
+			Term:   term,
+			Active: true,
+		}},
+		Cfg:      cfg,
+		Status:   status.Context{Time: now, SessionName: "work"},
+		Now:      now,
+		Hostname: "testhost",
+		Windows:  []status.Window{{Index: 0, Name: "sh", Active: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(grid.TextRow(7), "0:sh") {
+		t.Fatalf("hidden list still drawn: %q", grid.TextRow(7))
+	}
+	for y := 0; y < grid.Rows; y++ {
+		if strings.Contains(grid.TextRow(y), "│") {
+			t.Fatalf("hidden sidebar still reserved: %q", grid.TextRow(y))
+		}
+	}
+	if !strings.Contains(grid.TextRow(0), "PANE") {
+		t.Fatalf("pane missing: %q", grid.TextRow(0))
+	}
+}
+
+func TestLetterboxOppositeWindowBar(t *testing.T) {
+	t.Parallel()
+	session := Grid{Cols: 20, Rows: 6, Cells: make([]protocol.Cell, 120)}
+	for i := range session.Cells {
+		session.Cells[i] = blankProto()
+	}
+	now := time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local)
+	out := LetterboxStatus(session, 40, 8, StatusBar{
+		SessionID:       "0",
+		Now:             now,
+		Hostname:        "testhost",
+		Windows:         []status.Window{{Index: 0, Name: "sh", Active: true}},
+		ShowWindows:     true,
+		Position:        "bottom",
+		WindowsPosition: "top",
+		Context:         status.Context{Time: now, SessionName: "0"},
+	})
+	if !strings.Contains(out.TextRow(0), "0:sh*") {
+		t.Fatalf("letterbox window bar = %q", out.TextRow(0))
+	}
+	if strings.Contains(out.TextRow(7), "0:sh") {
+		t.Fatalf("letterbox status middle = %q", out.TextRow(7))
+	}
+	if !strings.Contains(out.TextRow(7), "[0]") {
+		t.Fatalf("letterbox status = %q", out.TextRow(7))
+	}
+}

@@ -29,11 +29,18 @@ const (
 )
 
 // Reservation is chrome reserved on each edge of a client terminal.
-// Content occupies the remaining rectangle. Left and Right stay zero in
-// this release; they exist so a later four-sided window list can dock
-// without another geometry rewrite.
+// Content occupies the remaining rectangle. Left and Right hold a
+// window-list sidebar when status_windows_position is left or right.
 type Reservation struct {
 	Top, Bottom, Left, Right int
+}
+
+// Chrome describes status-bar and window-list docking for one terminal.
+type Chrome struct {
+	StatusPosition  string
+	WindowsPosition string
+	ShowWindows     bool
+	SidebarWidth    int
 }
 
 // ContentRect is the pane area after chrome reservation. Width and Height
@@ -59,6 +66,89 @@ func ReservationFor(statusPosition string) Reservation {
 		return Reservation{Top: StatusRows}
 	}
 	return DefaultReservation()
+}
+
+// ReservationForChrome reserves the status bar on its edge and, when the
+// window list is docked away from that bar, the extra row or sidebar
+// columns. The status bar always keeps a full-width row.
+func ReservationForChrome(c Chrome) Reservation {
+	res := ReservationFor(c.StatusPosition)
+	if !c.ShowWindows {
+		return res
+	}
+	pos := c.WindowsPosition
+	if pos == "" {
+		pos = c.StatusPosition
+	}
+	switch pos {
+	case "top":
+		if c.StatusPosition != "top" {
+			res.Top = StatusRows
+		}
+	case "bottom":
+		if c.StatusPosition == "top" {
+			res.Bottom = StatusRows
+		}
+	case "left":
+		if c.SidebarWidth > 0 {
+			res.Left = c.SidebarWidth
+		}
+	case "right":
+		if c.SidebarWidth > 0 {
+			res.Right = c.SidebarWidth
+		}
+	}
+	return res
+}
+
+// WindowsBarRow is the opposite-edge window-list row, or -1 when the list
+// is not a full-width bar (same edge as the status bar, sidebar, or hidden).
+func WindowsBarRow(statusPosition, windowsPosition string, showWindows bool, rows int) int {
+	if !showWindows {
+		return -1
+	}
+	if windowsPosition == "" {
+		windowsPosition = statusPosition
+	}
+	if windowsPosition == statusPosition {
+		return -1
+	}
+	if rows < 1 {
+		return 0
+	}
+	switch windowsPosition {
+	case "top":
+		return 0
+	case "bottom":
+		return rows - 1
+	default:
+		return -1
+	}
+}
+
+// SidebarRect is the left or right window-list rectangle. It occupies the
+// content rows only, so the full-width status bar stays intact. Width 0
+// means no sidebar.
+func (r Reservation) SidebarRect(cols, rows int, windowsPosition string) ContentRect {
+	content := r.Content(cols, rows)
+	switch windowsPosition {
+	case "left":
+		if r.Left < 1 {
+			return ContentRect{}
+		}
+		return ContentRect{X: 0, Y: content.Y, Width: r.Left, Height: content.Height}
+	case "right":
+		if r.Right < 1 {
+			return ContentRect{}
+		}
+		x := cols - r.Right
+		if x < 0 {
+			x = 0
+		}
+		return ContentRect{X: x, Y: content.Y, Width: r.Right, Height: content.Height}
+	default:
+		return ContentRect{}
+	}
 }
 
 // Content returns the pane rectangle after applying r to a cols×rows
@@ -133,6 +223,18 @@ func (r Reservation) BarRow(rows int) int {
 			return 0
 		}
 		return y
+	}
+	return rows - 1
+}
+
+// StatusRow is the full-width status-bar row. The bar always occupies the
+// configured edge even when a window-list bar sits on the opposite edge.
+func StatusRow(statusPosition string, rows int) int {
+	if rows < 1 {
+		return 0
+	}
+	if statusPosition == "top" {
+		return 0
 	}
 	return rows - 1
 }

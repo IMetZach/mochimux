@@ -15,7 +15,9 @@ Reload with `source-file /path/to/config.toml` from the command prompt. Unknown 
 | `status_position` | `bottom` | `top` or `bottom` |
 | `status_align` | `right` | `left`, `center`, or `right` |
 | `status_format` | `#{time}  [#{notification_count}]` | Also `#{session_name}`, `#{window_index}`, `#{window_name}`, `#{window_flags}`, `#{window_list}`, `#{pane_id}` |
-| `status_windows` | `true` | Draw the session window list in the middle of the status row |
+| `status_windows` | `true` | Draw the session window list |
+| `status_windows_position` | follows `status_position` | `top`, `bottom`, `left`, or `right` |
+| `status_windows_max_width` | `24` | Positive integer; max columns when the list is on the left or right |
 | `status_window_format` | `#{window_index}:#{window_name}#{window_flags}` | Inactive window entry |
 | `status_window_current_format` | `#{window_index}:#{window_name}#{window_flags}` | Current window entry |
 | `pane_border` | `true` | |
@@ -24,7 +26,7 @@ Reload with `source-file /path/to/config.toml` from the command prompt. Unknown 
 | `copy_mode_keys` | `vi` | Only `vi` is implemented |
 | `clipboard_method` | `osc52` | Only `osc52` is implemented |
 
-`#{time}` is local time in `15:04`. The painted status bar also shows `YYYY-MM-DD`, the hostname, the session ID, and notifications. `#{window_flags}` is `*` for the current window and `-` for the last window. `#{window_list}` expands to the untruncated list; when `status_format` contains that token, the separate window list is omitted so the two do not duplicate. Existing files without the new keys keep the default list, bottom status row, single borders, and `tokyo-night`.
+`#{time}` is local time in `15:04`. The painted status bar also shows `YYYY-MM-DD`, the hostname, the session ID, and notifications. `#{window_flags}` is `*` for the current window and `-` for the last window. `#{window_list}` expands to the untruncated list; when `status_format` contains that token, the separate window list is omitted so the two do not duplicate. When `status_windows_position` matches `status_position`, the list sits in the middle of the status bar. The opposite horizontal edge draws its own full-width window-list row. `left` and `right` draw a sidebar capped by `status_windows_max_width`. Existing files without the new keys keep the default list on the status bar, bottom status row, single borders, and `tokyo-night`.
 
 ## `[notifications]`
 

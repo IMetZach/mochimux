@@ -191,6 +191,50 @@ func TestStatusWindowsCanBeDisabled(t *testing.T) {
 	}
 }
 
+func TestStatusWindowsPositionFollowsStatusPosition(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]byte("[global]\nstatus_position = \"top\"\n"), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StatusWindowsPosition != "top" {
+		t.Fatalf("status_windows_position = %q, want top", cfg.StatusWindowsPosition)
+	}
+	if cfg.StatusWindowsMaxWidth != DefaultStatusWindowsMaxWidth {
+		t.Fatalf("status_windows_max_width = %d", cfg.StatusWindowsMaxWidth)
+	}
+	if cfg.Render().StatusWindowsPosition != "top" {
+		t.Fatalf("render position = %q", cfg.Render().StatusWindowsPosition)
+	}
+}
+
+func TestStatusWindowsPositionAndMaxWidthAccepted(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]byte("[global]\nstatus_windows_position = \"left\"\nstatus_windows_max_width = 16\n"), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StatusWindowsPosition != "left" {
+		t.Fatalf("position = %q", cfg.StatusWindowsPosition)
+	}
+	if cfg.StatusWindowsMaxWidth != 16 {
+		t.Fatalf("max width = %d", cfg.StatusWindowsMaxWidth)
+	}
+}
+
+func TestRejectInvalidStatusWindowsKeys(t *testing.T) {
+	t.Parallel()
+	if _, err := Parse([]byte("[global]\nstatus_windows_position = \"middle\"\n"), "t"); err == nil {
+		t.Fatal("unknown status_windows_position should fail")
+	}
+	if _, err := Parse([]byte("[global]\nstatus_windows_max_width = 0\n"), "t"); err == nil {
+		t.Fatal("zero status_windows_max_width should fail")
+	}
+	if _, err := Parse([]byte("[global]\nstatus_windows_max_width = -3\n"), "t"); err == nil {
+		t.Fatal("negative status_windows_max_width should fail")
+	}
+}
+
 func TestEmbeddedDefaultMatchesExample(t *testing.T) {
 	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.toml"))
 	if err != nil {
