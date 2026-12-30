@@ -387,6 +387,7 @@ func TestCompositorWindowListMultipleRenameAndSwitch(t *testing.T) {
 			Cfg:         config.DefaultRender(),
 			Status:      status.Context{Time: now, NotificationCount: 0},
 			Now:         now,
+			Hostname:    "sjc22-be106-1ae9105f-8bcc-4a6f-a6ab-74794a8747e9-6E",
 			Windows:     windows,
 		})
 		if err != nil {
@@ -472,6 +473,7 @@ func TestCompositorWindowListWithNotification(t *testing.T) {
 		Cfg:         config.DefaultRender(),
 		Status:      status.Context{Time: now, NotificationCount: 1},
 		Now:         now,
+		Hostname:    "sjc22-be106-1ae9105f-8bcc-4a6f-a6ab-74794a8747e9-6E",
 		NotifyText:  "Build: ok",
 		NotifyWidth: 24,
 		Windows: []status.Window{
