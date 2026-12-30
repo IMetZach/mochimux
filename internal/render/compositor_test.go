@@ -233,7 +233,7 @@ func TestCompositorBordersOff(t *testing.T) {
 	}
 }
 
-func TestNotificationRegionStaysOnStatusRow(t *testing.T) {
+func TestNotificationPanelStaysOnStatusRow(t *testing.T) {
 	c, err := New()
 	if err != nil {
 		t.Fatal(err)
@@ -585,6 +585,31 @@ func rowHasActiveAttr(g Grid, y int, label string) bool {
 	return false
 }
 
+func rowHasAccent(g Grid, y int, label, theme string) bool {
+	row := g.TextRow(y)
+	idx := strings.Index(row, label)
+	if idx < 0 {
+		return false
+	}
+	want := status.LookupPalette(theme).ActiveBG
+	seen := 0
+	for x := 0; x < g.Cols; x++ {
+		c := g.At(x, y)
+		if c.Width == 0 {
+			continue
+		}
+		r := c.Rune
+		if r == 0 {
+			r = ' '
+		}
+		if seen == idx {
+			return c.BG.R == want.R && c.BG.G == want.G && c.BG.B == want.B
+		}
+		seen += len(string(r))
+	}
+	return false
+}
+
 func statusRowFullWidth(g Grid, y int) bool {
 	if y < 0 || y >= g.Rows || g.Cols < 1 {
 		return false
@@ -670,6 +695,34 @@ func TestStatusPositionTopAndBottom(t *testing.T) {
 	if top.CursorOn && top.CursorY < 1 {
 		t.Fatalf("top cursor on status row: %d", top.CursorY)
 	}
+
+	notifyTop := func() Grid {
+		cfg := config.DefaultRender()
+		cfg.StatusPosition = "top"
+		area := layout.ReservationFor("top").Content(80, 8)
+		grid, err := c.Paint(Request{
+			Cols:        80,
+			Rows:        8,
+			ContentRows: area.Height,
+			Content:     area.Rect(),
+			Cfg:         cfg,
+			Status:      status.Context{Time: now, NotificationCount: 1, SessionName: "work"},
+			Now:         now,
+			Hostname:    "testhost",
+			NotifyText:  "Build: ok",
+			Windows:     []status.Window{{Index: 0, Name: "sh", Active: true}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grid
+	}()
+	if !strings.Contains(notifyTop.TextRow(0), "Build: ok") {
+		t.Fatalf("top notification missing: %q", notifyTop.TextRow(0))
+	}
+	if strings.Contains(notifyTop.TextRow(7), "Build: ok") {
+		t.Fatalf("top notification stayed on bottom: %q", notifyTop.TextRow(7))
+	}
 }
 
 func TestThemedStatusBarLayout(t *testing.T) {
@@ -719,8 +772,9 @@ func TestThemedStatusBarLayout(t *testing.T) {
 	if !rowHasActiveAttr(grid, 23, "0:sh*") {
 		t.Fatal("active window missing distinct highlight")
 	}
-	inactive := grid.At(0, 23)
-	_ = inactive
+	if !rowHasAccent(grid, 23, "0:sh*", cfg.Theme) {
+		t.Fatal("active window is not using the theme accent")
+	}
 }
 
 func TestPaneBorderStyleNoneOmitsGlyphs(t *testing.T) {

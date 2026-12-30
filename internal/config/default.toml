@@ -9,11 +9,14 @@
 # Prefix key (tmux-style)
 prefix = "C-a"
 
-# Status line. "top" or "bottom".
+# Unified status bar. "bottom" (default) or "top", like tmux status-position.
+# The pane layout gives up that row. The bar shows the session ID, window
+# list, and a right-hand status section (date, time, hostname, notifications).
 status_position = "bottom"
+# Accepted for older configs. The unified bar uses a fixed layout.
 status_align = "right"
 status_format = "#{time}  [#{notification_count}]"
-# Window list in the middle of the status row (tmux-style index:name).
+# Window list after the session ID (tmux-style index:name).
 status_windows = true
 # "top", "bottom", "left", or "right". Omitted follows status_position.
 # status_windows_position = "bottom"
@@ -45,8 +48,10 @@ clipboard_method = "osc52"
 # "manual" = show count only; user must explicitly play them
 mode = "manual"
 
-# Size of the notification region as a percentage of screen width
-# small = 25%, medium = 30%, large = 50%
+# Width of the notification panel inside the status section, as a
+# percentage of screen width. small = 25%, medium = 30%, large = 50%.
+# The old separate notification region is gone; this key still sizes
+# the panel on the right of the status bar.
 size = "medium"
 
 # How long each played notification remains visible

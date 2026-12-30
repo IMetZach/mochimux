@@ -30,7 +30,6 @@ const (
 	zBorder  = 2
 	zWindows = 3
 	zStatus  = 4
-	zNotify  = 5
 )
 
 // PaneView is one visible pane for a paint.
@@ -63,7 +62,8 @@ type Request struct {
 	Status      status.Context
 	Now         time.Time
 	// NotifyText is the visible notification string. Empty leaves the
-	// region idle. Notifications sit on the far right of the status row.
+	// status section idle. Notifications sit in the right-hand status
+	// section of the unified bar.
 	NotifyText  string
 	NotifyWidth int
 	// Windows is the current session's window list, drawn in the middle of
@@ -124,7 +124,6 @@ type Compositor struct {
 	border  *daifuku.Plane
 	windows *daifuku.Plane
 	status  *daifuku.Plane
-	notify  *daifuku.Plane
 	showWin bool
 }
 
@@ -163,10 +162,6 @@ func (c *Compositor) closeScreenLocked() {
 	if c.status != nil {
 		c.status.Close()
 		c.status = nil
-	}
-	if c.notify != nil {
-		c.notify.Close()
-		c.notify = nil
 	}
 	if c.scr != nil {
 		_ = c.scr.Close()
@@ -217,9 +212,6 @@ func (c *Compositor) ensureScreen(cols, rows int) error {
 	c.border = scr.NewPlane(0, 0, cols, rows)
 	c.windows = scr.NewPlane(0, 0, cols, 1)
 	c.status = scr.NewPlane(0, rows-1, cols, 1)
-	// Notification plane stays on the status row and is left empty; the
-	// status composer paints notification text on the far right.
-	c.notify = scr.NewPlane(0, rows-1, cols, 1)
 	if c.border != nil {
 		c.border.SetZ(zBorder)
 		c.border.SetPassthrough()
@@ -231,10 +223,6 @@ func (c *Compositor) ensureScreen(cols, rows int) error {
 	if c.status != nil {
 		c.status.SetZ(zStatus)
 		c.status.SetBase(daifuku.Style{})
-	}
-	if c.notify != nil {
-		c.notify.SetZ(zNotify)
-		c.notify.SetPassthrough()
 	}
 	return nil
 }
@@ -379,18 +367,12 @@ func (c *Compositor) Paint(req Request) (Grid, error) {
 			c.status.Resize(cols, 1)
 		}
 		c.status.SetBase(pal.BarStyle())
-		row := composeBar(cols, cfg, req, stCtx, now)
-		paintStatusRow(c.status, row, pal)
-	}
-	c.paintWindowsLocked(cfg, req, stCtx, pal, res, cols, rows)
-	if c.notify != nil {
-		c.notify.Clear()
-		c.notify.Move(0, barY)
-		pw, _ := c.notify.Size()
-		if pw != cols {
-			c.notify.Resize(cols, 1)
+		layout := status.LayoutBar(barOpts(cols, cfg, req, stCtx, now))
+		if err := status.DrawBar(c.status, layout, pal); err != nil {
+			return Grid{}, err
 		}
 	}
+	c.paintWindowsLocked(cfg, req, stCtx, pal, res, cols, rows)
 
 	// Flush composites planes. Output bytes are discarded; the grid is
 	// read back from plane cells.
@@ -504,12 +486,12 @@ func clampCursor(content layout.Rect, x, y, cols, rows int) (int, int) {
 	return area.ClampCursor(x, y, cols, rows)
 }
 
-func composeBar(cols int, cfg config.Render, req Request, stCtx status.Context, now time.Time) []status.Cell {
+func barOpts(cols int, cfg config.Render, req Request, stCtx status.Context, now time.Time) status.BarOpts {
 	host := req.Hostname
 	if host == "" {
 		host = stCtx.Hostname
 	}
-	return status.ComposeBar(status.BarOpts{
+	return status.BarOpts{
 		Width:             cols,
 		SessionID:         stCtx.SessionName,
 		Copy:              req.Copy,
@@ -521,8 +503,10 @@ func composeBar(cols int, cfg config.Render, req Request, stCtx status.Context, 
 		Time:              now,
 		Hostname:          host,
 		NotifyText:        req.NotifyText,
+		NotifyWidth:       req.NotifyWidth,
 		NotificationCount: stCtx.NotificationCount,
-	})
+		Theme:             cfg.Theme,
+	}
 }
 
 func paintSidebar(p *daifuku.Plane, side status.Sidebar, pal status.Palette) {
@@ -597,7 +581,7 @@ func (c *Compositor) flattenLocked() Grid {
 		g.Cells[i] = blankProto()
 	}
 	c.blitPlane(c.scr.Root(), 0, 0, &g)
-	// Non-root planes in Z order: panes, border, status, notify.
+	// Non-root planes in Z order: panes, border, windows, status.
 	type layered struct {
 		p  *daifuku.Plane
 		z  int
@@ -623,10 +607,6 @@ func (c *Compositor) flattenLocked() Grid {
 	if c.status != nil {
 		ox, oy := c.status.Origin()
 		layers = append(layers, layered{p: c.status, z: c.status.Z(), ox: ox, oy: oy})
-	}
-	if c.notify != nil {
-		ox, oy := c.notify.Origin()
-		layers = append(layers, layered{p: c.notify, z: c.notify.Z(), ox: ox, oy: oy})
 	}
 	// insertion sort by Z
 	for i := 1; i < len(layers); i++ {
@@ -785,7 +765,9 @@ func LetterboxStatus(session Grid, clientCols, clientRows int, bar StatusBar) Gr
 		Time:              now,
 		Hostname:          bar.Hostname,
 		NotifyText:        bar.NotifyText,
+		NotifyWidth:       bar.NotifyWidth,
 		NotificationCount: bar.Context.NotificationCount,
+		Theme:             bar.Theme,
 	})
 	pal := status.LookupPalette(bar.Theme)
 	y := layout.StatusRow(cfg.StatusPosition, clientRows)
