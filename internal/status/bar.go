@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/IMetZach/daifuku"
+	"github.com/IMetZach/daifuku/ui"
 
 	"github.com/IMetZach/mochimux/internal/config"
 )
@@ -24,7 +25,19 @@ type BarOpts struct {
 	Time              time.Time
 	Hostname          string
 	NotifyText        string
+	NotifyWidth       int
 	NotificationCount int
+	Theme             string
+}
+
+// BarLayout is the truncated ui.Bar content for one terminal width.
+// Left is the session ID, Items are the window list, and Right is the
+// status section (date, time, hostname, notifications).
+type BarLayout struct {
+	Left   string
+	Items  []ui.BarItem
+	Active int
+	Right  string
 }
 
 // Hostname returns the local host name, or "localhost" when it is empty.
@@ -40,17 +53,13 @@ func Hostname() string {
 	return h
 }
 
-// ComposeBar paints session ID, optional window list, date, time, hostname,
-// and notifications across a full-width row. The returned slice has length
-// Width. Every cell is occupied so the painter can color the whole row.
-func ComposeBar(opts BarOpts) []Cell {
+// LayoutBar fits session ID, window items, and the right-hand status
+// section into Width. Narrow terminals keep the active window visible
+// and drop or clip status pieces before they collide.
+func LayoutBar(opts BarOpts) BarLayout {
 	width := opts.Width
 	if width < 1 {
-		return nil
-	}
-	row := make([]Cell, width)
-	for i := range row {
-		row[i] = Cell{Rune: ' '}
+		return BarLayout{}
 	}
 
 	now := opts.Time
@@ -83,87 +92,143 @@ func ComposeBar(opts BarOpts) []Cell {
 			left = "copy"
 		}
 	}
+	left = clipToWidth(left, width)
 
-	countText := "[" + strconv.Itoa(count) + "]"
-	right := fitRight(now, host, opts.NotifyText, countText, width, daifuku.StringWidth(left))
+	notify := opts.NotifyText
+	if opts.NotifyWidth > 0 && daifuku.StringWidth(notify) > opts.NotifyWidth {
+		notify = clipToWidth(notify, opts.NotifyWidth)
+	}
 
-	leftW := daifuku.StringWidth(left)
+	leftW := segmentWidth(left, width)
+	remain := width - leftW
+	if remain < 0 {
+		remain = 0
+	}
+	rightBudget := remain
+	if opts.ShowWindows && len(opts.Windows) > 0 {
+		keep := activeItemWidth(opts.Windows, opts.Context, opts.WindowFormat, opts.CurrentFormat)
+		if keep > remain {
+			keep = remain
+		}
+		if keep > 0 && remain-keep >= 1 {
+			rightBudget = remain - keep
+		}
+	}
+	right := fitStatus(now, host, notify, "["+strconv.Itoa(count)+"]", rightBudget)
 	rightW := daifuku.StringWidth(right)
 	if leftW+rightW > width {
-		remain := width - rightW
-		if remain < 0 {
-			remain = 0
+		remainRight := width - leftW
+		if remainRight < 0 {
+			remainRight = 0
 		}
-		if leftW > remain {
-			left = clipToWidth(left, remain)
-			leftW = daifuku.StringWidth(left)
-		}
+		right = clipToWidth(right, remainRight)
+		rightW = daifuku.StringWidth(right)
 	}
 
-	writeCells(row, 0, left, func(c Cell) Cell {
-		c.Session = true
-		return c
-	})
-	rightStart := width - rightW
-	if rightStart < leftW {
-		rightStart = leftW
-	}
-	writeCells(row, rightStart, right, nil)
-	notifyTail := " " + countText
-	if opts.NotifyText != "" {
-		notifyTail = " " + opts.NotifyText + notifyTail
-	}
-	notifyW := daifuku.StringWidth(notifyTail)
-	if notifyW > 0 && notifyW <= width {
-		markStart := width - notifyW
-		if markStart < 0 {
-			markStart = 0
-		}
-		for x := markStart; x < width; x++ {
-			row[x].Notify = true
-		}
-	}
-
+	out := BarLayout{Left: left, Right: right}
 	if !opts.ShowWindows || len(opts.Windows) == 0 {
-		return row
+		return out
 	}
-	gap := 1
-	start := leftW
-	if start > 0 {
-		start += gap
+
+	itemBudget := width - leftW
+	if rightW > 0 {
+		itemBudget -= rightW
 	}
-	end := rightStart
-	if end < width {
-		end -= gap
+	if itemBudget < 1 {
+		return out
 	}
-	if end-start < 1 {
-		return row
+	items, active := layoutWindowItems(opts.Windows, itemBudget, opts.Context, opts.WindowFormat, opts.CurrentFormat)
+	out.Items = items
+	out.Active = active
+	return out
+}
+
+// DrawBar paints layout onto plane with Daifuku's ui.Bar. ActiveSt uses
+// the theme accent so the current window is highlighted. The bar is
+// draw-only: callers must not Offer keys unless prefix or mouse mode
+// has given the bar focus. Mouse stays opt-in via WithMouse.
+func DrawBar(plane *daifuku.Plane, layout BarLayout, pal Palette) error {
+	if plane == nil {
+		return ui.ErrNilPlane
 	}
-	list := layoutWindows(opts.Windows, end-start, opts.Context, opts.WindowFormat, opts.CurrentFormat)
-	col := start
-	for _, c := range list {
-		if col >= end {
+	bar, err := ui.NewBar(plane, ui.BarOptions{
+		Left:     layout.Left,
+		Items:    layout.Items,
+		Active:   layout.Active,
+		Right:    layout.Right,
+		Style:    pal.BarStyle(),
+		ActiveSt: pal.ActiveStyle(),
+		Disabled: pal.BarStyle(),
+	})
+	if err != nil {
+		return err
+	}
+	bar.Draw()
+	return nil
+}
+
+// ComposeBar paints the unified bar into a cell row. Letterbox uses this
+// path because Daifuku allows a single Screen per process and the
+// compositor already owns that screen. The cells match ui.Bar placement:
+// left session, padded window items, right status section.
+func ComposeBar(opts BarOpts) []Cell {
+	width := opts.Width
+	if width < 1 {
+		return nil
+	}
+	layout := LayoutBar(opts)
+	row := make([]Cell, width)
+	for i := range row {
+		row[i] = Cell{Rune: ' '}
+	}
+	x := 0
+	if layout.Left != "" {
+		x = writeCells(row, 0, clipToWidth(layout.Left, width), func(c Cell) Cell {
+			c.Session = true
+			return c
+		})
+		if x < width {
+			x++
+		}
+	}
+	for i, it := range layout.Items {
+		label := " " + it.Label + " "
+		mark := func(c Cell) Cell {
+			if i == layout.Active && !it.Disabled {
+				c.Active = true
+			}
+			return c
+		}
+		if x >= width {
 			break
 		}
-		if c.Rune == 0 {
-			row[col] = c
-			col++
-			continue
+		x = writeCells(row, x, clipToWidth(label, width-x), mark)
+		if x < width {
+			row[x] = Cell{Rune: ' '}
+			x++
 		}
-		w := daifuku.StringWidth(string(c.Rune))
-		if w < 1 {
-			w = 1
+	}
+	if layout.Right != "" {
+		right := clipToWidth(layout.Right, width)
+		rw := daifuku.StringWidth(right)
+		rx := width - rw
+		if rx < 0 {
+			rx = 0
 		}
-		if col+w > end {
-			break
-		}
-		row[col] = c
-		if w == 2 && col+1 < end {
-			row[col+1] = Cell{Rune: 0, Active: c.Active}
-		}
-		col += w
+		writeCells(row, rx, right, nil)
 	}
 	return row
+}
+
+func segmentWidth(s string, width int) int {
+	if s == "" {
+		return 0
+	}
+	w := daifuku.StringWidth(clipToWidth(s, width))
+	if w < width {
+		w++
+	}
+	return w
 }
 
 func clipToWidth(s string, width int) string {
@@ -173,43 +238,176 @@ func clipToWidth(s string, width int) string {
 	return string(clipRunes([]rune(s), width))
 }
 
-func fitRight(now time.Time, host, notify, countText string, width, leftW int) string {
-	budget := width
-	if leftW > 0 && leftW < width {
-		budget = width - leftW - 1
-	}
+func fitStatus(now time.Time, host, notify, countText string, budget int) string {
 	if budget < 1 {
-		budget = width
+		return ""
 	}
-	candidates := []string{
-		now.Format(config.DateLayout) + " " + now.Format(config.TimeLayout) + " " + host,
-		now.Format(config.DateLayout) + " " + now.Format(config.TimeLayout),
-		now.Format(config.TimeLayout),
+	date := now.Format(config.DateLayout)
+	clock := now.Format(config.TimeLayout)
+	notifyPart := ""
+	if notify != "" {
+		notifyPart = " " + notify
 	}
-	for _, base := range candidates {
-		right := base
-		if notify != "" {
-			right += " " + notify
+	countPart := " " + countText
+
+	join := func(parts ...string) string {
+		var b strings.Builder
+		for _, p := range parts {
+			if p == "" {
+				continue
+			}
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(p)
 		}
-		right += " " + countText
+		return b.String() + notifyPart + countPart
+	}
+
+	full := join(date, clock, host)
+	if daifuku.StringWidth(full) <= budget {
+		return full
+	}
+	// Clip a long hostname before dropping it, so a GitHub runner name
+	// still appears on an 80-column bar.
+	if host != "" {
+		base := join(date, clock)
+		used := daifuku.StringWidth(base)
+		room := budget - used
+		if used > 0 {
+			room--
+		}
+		if room > 0 {
+			clipped := clipToWidth(host, room)
+			if clipped != "" {
+				withHost := join(date, clock, clipped)
+				if daifuku.StringWidth(withHost) <= budget {
+					return withHost
+				}
+			}
+		}
+	}
+	for _, right := range []string{
+		join(date, clock),
+		join(clock),
+		strings.TrimSpace(notify + countPart),
+		countText,
+	} {
 		if daifuku.StringWidth(right) <= budget {
 			return right
 		}
 	}
-	right := countText
-	if notify != "" {
-		right = notify + " " + countText
-	}
-	if daifuku.StringWidth(right) <= budget {
-		return right
-	}
-	if daifuku.StringWidth(countText) <= budget {
-		return countText
-	}
 	return clipToWidth(countText, budget)
 }
 
-func writeCells(row []Cell, start int, text string, mark func(Cell) Cell) {
+func layoutWindowItems(windows []Window, width int, ctx Context, format, currentFormat string) ([]ui.BarItem, int) {
+	if width < 1 || len(windows) == 0 {
+		return nil, 0
+	}
+	labels := make([]string, len(windows))
+	activeWin := 0
+	for i, w := range windows {
+		labels[i] = FormatWindow(w, ctx, format, currentFormat)
+		if w.Active {
+			activeWin = i
+		}
+	}
+	if itemsWidth(labels, false, false) <= width {
+		return itemsFromLabels(labels, -1, -1), activeWin
+	}
+
+	left, right := activeWin, activeWin
+	for {
+		grew := false
+		if left > 0 && itemsWidth(labels[left-1:right+1], true, right < len(labels)-1) <= width {
+			left--
+			grew = true
+			continue
+		}
+		if right < len(labels)-1 && itemsWidth(labels[left:right+2], left > 0, true) <= width {
+			right++
+			grew = true
+		}
+		if !grew {
+			break
+		}
+	}
+
+	markLeft := left > 0
+	markRight := right < len(labels)-1
+	shown := labels[left : right+1]
+	if itemsWidth(shown, markLeft, markRight) > width {
+		clipped := clipToWidth(labels[activeWin], max(1, width-3))
+		return []ui.BarItem{{Label: clipped}}, 0
+	}
+	items := itemsFromLabels(shown, markerIndex(markLeft), markerIndex(markRight))
+	active := activeWin - left
+	if markLeft {
+		active++
+	}
+	return items, active
+}
+
+func markerIndex(on bool) int {
+	if on {
+		return 1
+	}
+	return -1
+}
+
+func itemsFromLabels(labels []string, leftMark, rightMark int) []ui.BarItem {
+	items := make([]ui.BarItem, 0, len(labels)+2)
+	if leftMark > 0 {
+		items = append(items, ui.BarItem{Label: "<", Disabled: true})
+	}
+	for _, label := range labels {
+		items = append(items, ui.BarItem{Label: label})
+	}
+	if rightMark > 0 {
+		items = append(items, ui.BarItem{Label: ">", Disabled: true})
+	}
+	return items
+}
+
+func activeItemWidth(windows []Window, ctx Context, format, currentFormat string) int {
+	label := ""
+	for _, w := range windows {
+		if w.Active {
+			label = FormatWindow(w, ctx, format, currentFormat)
+			break
+		}
+	}
+	if label == "" && len(windows) > 0 {
+		label = FormatWindow(windows[0], ctx, format, currentFormat)
+	}
+	if label == "" {
+		return 0
+	}
+	// ui.Bar draws " "+label+" " plus a trailing gap.
+	return daifuku.StringWidth(" "+label+" ") + 1
+}
+
+func itemsWidth(labels []string, markLeft, markRight bool) int {
+	n := 0
+	add := func(label string) {
+		if n > 0 {
+			// gap already counted after the previous item
+		}
+		n += daifuku.StringWidth(" "+label+" ") + 1
+	}
+	if markLeft {
+		add("<")
+	}
+	for _, label := range labels {
+		add(label)
+	}
+	if markRight {
+		add(">")
+	}
+	return n
+}
+
+func writeCells(row []Cell, start int, text string, mark func(Cell) Cell) int {
 	col := start
 	for _, r := range text {
 		w := daifuku.StringWidth(string(r))
@@ -221,7 +419,7 @@ func writeCells(row []Cell, start int, text string, mark func(Cell) Cell) {
 			continue
 		}
 		if col+w > len(row) {
-			return
+			return col
 		}
 		cell := Cell{Rune: r}
 		if mark != nil {
@@ -237,4 +435,5 @@ func writeCells(row []Cell, start int, text string, mark func(Cell) Cell) {
 		}
 		col += w
 	}
+	return col
 }

@@ -1,6 +1,6 @@
 // Package notify owns the MochiMux notification queue, wire format, and
-// playback policy. Daifuku only draws the region; this package does not
-// open a terminal.
+// playback policy. The compositor draws the panel in the status section;
+// this package does not open a terminal.
 //
 // Queue order is FIFO: index 0 is the oldest item. Playback is oldest-first
 // so nothing starves. The currently playing item stays in the queue until
@@ -258,8 +258,9 @@ func parseLine(line string) (Message, error) {
 	return Message{Body: line}, nil
 }
 
-// RegionWidth is the notification region width for size at screenWidth.
-// small = 25%, medium = 30%, large = 50%, using integer floor.
+// RegionWidth is the notification panel width for size at screenWidth.
+// small = 25%, medium = 30%, large = 50%, using integer floor. The panel
+// lives in the status section of the unified bar.
 func RegionWidth(size string, screenWidth int) int {
 	if screenWidth < 1 {
 		return 0
