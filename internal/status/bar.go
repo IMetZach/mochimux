@@ -55,7 +55,8 @@ func Hostname() string {
 
 // LayoutBar fits session ID, window items, and the right-hand status
 // section into Width. Narrow terminals keep the active window visible
-// and drop or clip status pieces before they collide.
+// and drop or clip status pieces before they collide. A long hostname
+// is clipped into leftover space so it does not hide the window list.
 func LayoutBar(opts BarOpts) BarLayout {
 	width := opts.Width
 	if width < 1 {
@@ -106,10 +107,7 @@ func LayoutBar(opts BarOpts) BarLayout {
 	}
 	rightBudget := remain
 	if opts.ShowWindows && len(opts.Windows) > 0 {
-		keep := activeItemWidth(opts.Windows, opts.Context, opts.WindowFormat, opts.CurrentFormat)
-		if keep > remain {
-			keep = remain
-		}
+		keep := windowReserveWidth(opts, remain, now, notify, count)
 		if keep > 0 && remain-keep >= 1 {
 			rightBudget = remain - keep
 		}
@@ -367,6 +365,34 @@ func itemsFromLabels(labels []string, leftMark, rightMark int) []ui.BarItem {
 		items = append(items, ui.BarItem{Label: ">", Disabled: true})
 	}
 	return items
+}
+
+// windowReserveWidth is the space kept for the window list before the
+// status section is fitted. A long hostname is clipped into whatever
+// remains, so extra windows stay visible on an 80-column bar.
+func windowReserveWidth(opts BarOpts, remain int, now time.Time, notify string, count int) int {
+	active := activeItemWidth(opts.Windows, opts.Context, opts.WindowFormat, opts.CurrentFormat)
+	full := fullWindowListWidth(opts.Windows, opts.Context, opts.WindowFormat, opts.CurrentFormat)
+	minStatus := daifuku.StringWidth(fitStatus(now, "", notify, "["+strconv.Itoa(count)+"]", remain))
+	keep := active
+	if full > 0 && full <= remain && (minStatus < 1 || full+minStatus <= remain) {
+		keep = full
+	}
+	if keep > remain {
+		keep = remain
+	}
+	return keep
+}
+
+func fullWindowListWidth(windows []Window, ctx Context, format, currentFormat string) int {
+	if len(windows) == 0 {
+		return 0
+	}
+	labels := make([]string, len(windows))
+	for i, w := range windows {
+		labels[i] = FormatWindow(w, ctx, format, currentFormat)
+	}
+	return itemsWidth(labels, false, false)
 }
 
 func activeItemWidth(windows []Window, ctx Context, format, currentFormat string) int {

@@ -127,6 +127,37 @@ func TestComposeBarTruncatesLongHostname(t *testing.T) {
 	}
 }
 
+func TestComposeBarLongHostnameKeepsWindowList(t *testing.T) {
+	t.Parallel()
+	host := "sjc22-be106-1ae9105f-8bcc-4a6f-a6ab-74794a8747e9-6E"
+	row := ComposeBar(BarOpts{
+		Width:             80,
+		ShowWindows:       true,
+		Windows:           []Window{{Index: 0, Name: "sh", Active: true}, {Index: 1, Name: "vim"}},
+		Time:              time.Date(2026, 12, 21, 9, 8, 0, 0, time.Local),
+		Hostname:          host,
+		NotifyText:        "Build: ok",
+		NotifyWidth:       24,
+		NotificationCount: 1,
+	})
+	text := cellsText(row)
+	if cellsWidth(row) != 80 {
+		t.Fatalf("width %d", cellsWidth(row))
+	}
+	if !strings.Contains(text, "0:sh*") || !strings.Contains(text, "1:vim") {
+		t.Fatalf("window list lost beside long hostname: %q", text)
+	}
+	if !strings.Contains(text, "Build: ok") || !strings.Contains(text, "[1]") {
+		t.Fatalf("status section missing: %q", text)
+	}
+	if !strings.Contains(text, "sjc22-") {
+		t.Fatalf("clipped hostname missing: %q", text)
+	}
+	if strings.Contains(text, host) {
+		t.Fatalf("full long hostname should not fit: %q", text)
+	}
+}
+
 func TestComposeBarNotificationsStayInStatusSection(t *testing.T) {
 	t.Parallel()
 	row := ComposeBar(BarOpts{
