@@ -410,6 +410,8 @@ echo "$MOCHIMUX $MOCHIMUX_PANE $MOCHIMUX_NOTIFY_SOCKET"
 | `docs/config.md` | Config reference |
 | `docs/notify.md` | Notify socket reference |
 | `BUILD.md` | Build, stamp, and package notes |
+| `CHANGELOG.md` | Notable changes by release |
+| `AGENTS.md` | Changelog convention and build constraints |
 | `packaging/` | Homebrew formula, Debian files, RPM spec, nFPM metadata |
 | `scripts/package.sh` | Cross-build and package helper |
 | `phases/` | Implementation phase notes |

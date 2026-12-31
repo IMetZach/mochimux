@@ -34,3 +34,9 @@ A packaged binary in `/usr/bin` has no `VERSION` file beside it, so the stamp is
 Packages install `/usr/bin/mochimux`, `LICENSE`, and `README.md`. License metadata is MIT. Distro source builds use `packaging/debian/` and `packaging/rpm/mochimux.spec` with `GOTOOLCHAIN=local` and `CGO_ENABLED=0`. `packaging/nfpm.yaml` records the same file list.
 
 Pull request CI verifies those artifacts and does not publish a Release. The macOS Homebrew job taps `local/mochimux`, copies `packaging/homebrew/mochimux.rb` into that tap, and runs `brew install --build-from-source --HEAD`. A `v*` tag runs `.github/workflows/release.yml`, stamps the tag version into every package, and attaches the artifacts.
+
+## Changelog
+
+Every pull request adds a bullet under `## [Unreleased]` in `CHANGELOG.md`. A release moves those bullets under `## [X.Y.Z] - YYYY-MM-DD` for tag `vX.Y.Z` and updates the compare links. See [AGENTS.md](AGENTS.md).
+
+The release workflow may copy that version's changelog section into the GitHub Release notes. It must never overwrite `CHANGELOG.md`. If the version section is missing, it falls back to GitHub generated notes.
